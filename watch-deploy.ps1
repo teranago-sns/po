@@ -308,7 +308,27 @@ function Invoke-DeployFromZip {
             Copy-Item -LiteralPath $item.FullName -Destination $RepoRoot -Recurse -Force
         }
 
-        Write-Log "ファイル配置完了。Git ステージングと安全性チェックを実行します..." -Color Cyan
+        Write-Log "ファイル配置完了。リモート同期・Git ステージングと安全性チェックを実行します..." -Color Cyan
+
+        # リモート (origin/main) が先行している場合の自動同期（fetch first 拒否を防止）
+        $fetchResult = Invoke-GitCommand -GitExe $GitExe -Arguments @('fetch', 'origin', 'main')
+        if ($fetchResult.ExitCode -eq 0) {
+            $behindResult = Invoke-GitCommand -GitExe $GitExe -Arguments @('rev-list', '--count', 'HEAD..origin/main')
+            $behindCount = 0
+            if ($behindResult.ExitCode -eq 0 -and $behindResult.StdOut.Count -gt 0) {
+                [void][int]::TryParse($behindResult.StdOut[0].Trim(), [ref]$behindCount)
+            }
+            if ($behindCount -gt 0) {
+                Write-Log ("リモート (origin/main) が {0} コミット先行しているため、履歴を自動同期します..." -f $behindCount) -Color DarkYellow
+                $resetResult = Invoke-GitCommand -GitExe $GitExe -Arguments @('reset', '--soft', 'origin/main')
+                if ($resetResult.ExitCode -ne 0) {
+                    Write-Log ("origin/main への履歴同期に失敗しました: " + ($resetResult.Output -join "`n")) -Color Red
+                    return
+                }
+            }
+        } else {
+            Write-Log ("警告: git fetch に失敗しました（現在のローカル履歴のまま続行します）: " + ($fetchResult.Output -join "`n")) -Color Yellow
+        }
 
         # git add -A
         $addResult = Invoke-GitCommand -GitExe $GitExe -Arguments @('add', '-A')
