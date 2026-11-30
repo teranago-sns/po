@@ -250,6 +250,100 @@ export function expandExternalSitePayload(
   };
 }
 
+/** 現場コード入力規則: 半角アルファベット3文字 + 数字3文字 + アルファベット1文字 (例: NHQ136A) */
+export const SITE_CODE_PATTERN = /^[A-Za-z]{3}[0-9]{3}[A-Za-z]$/;
+
+export interface MatchedExternalSitePayload {
+  found: boolean;
+  isFallback: boolean;
+  canonicalCode: string;
+  detailData: any;
+  expanded: ExpandedExternalSiteData | null;
+}
+
+/**
+ * 外部在庫DB (/api/sites/lookup/external?code=...) のレスポンスから
+ * 指定した現場コードと完全一致（大文字小文字無視）する有効なレコードを厳密に抽出する。
+ * フォールバック応答・空データ・コード不一致は found: false として判定する。
+ */
+export function extractMatchingExternalSitePayload(
+  json: any,
+  lookupCode: string,
+  options?: {
+    primaryWorkerId?: string;
+    primaryWorkerName?: string;
+    defaultConstructionDate?: string;
+  }
+): MatchedExternalSitePayload {
+  const normalizedTarget = (lookupCode || '').trim().toLowerCase();
+  if (!json || !normalizedTarget) {
+    return { found: false, isFallback: false, canonicalCode: '', detailData: null, expanded: null };
+  }
+
+  if (json.isFallback) {
+    return { found: false, isFallback: true, canonicalCode: '', detailData: null, expanded: null };
+  }
+
+  const getCandidateCode = (item: any): string => {
+    if (!item || typeof item !== 'object') return '';
+    const siteObj = item.site && typeof item.site === 'object' ? item.site : item;
+    return String(siteObj.code || siteObj.siteCode || item.code || item.siteCode || '').trim();
+  };
+
+  let matchedItem: any = null;
+
+  if (Array.isArray(json.data)) {
+    matchedItem =
+      json.data.find((item: any) => getCandidateCode(item).toLowerCase() === normalizedTarget) || null;
+  } else if (json.data && typeof json.data === 'object') {
+    matchedItem = json.data;
+  } else if (Array.isArray(json)) {
+    matchedItem =
+      json.find((item: any) => getCandidateCode(item).toLowerCase() === normalizedTarget) || null;
+  } else if (json.site && typeof json.site === 'object') {
+    matchedItem = json;
+  } else if (typeof json === 'object' && (json.code || json.siteCode || Array.isArray(json.parts))) {
+    matchedItem = json;
+  }
+
+  if (!matchedItem || typeof matchedItem !== 'object') {
+    return { found: false, isFallback: false, canonicalCode: '', detailData: null, expanded: null };
+  }
+
+  if (matchedItem.isFallback || matchedItem.site?.isFallback) {
+    return { found: false, isFallback: true, canonicalCode: '', detailData: null, expanded: null };
+  }
+
+  const expanded = expandExternalSitePayload(matchedItem, options);
+  if (expanded.isFallback) {
+    return { found: false, isFallback: true, canonicalCode: '', detailData: null, expanded: null };
+  }
+
+  const returnedCode = expanded.siteCode.trim();
+  const hasRealContent = Boolean(
+    returnedCode ||
+      expanded.siteName ||
+      expanded.mainParts.length > 0 ||
+      expanded.subParts.length > 0
+  );
+
+  if (!hasRealContent) {
+    return { found: false, isFallback: false, canonicalCode: '', detailData: null, expanded: null };
+  }
+
+  if (returnedCode && returnedCode.toLowerCase() !== normalizedTarget) {
+    return { found: false, isFallback: false, canonicalCode: '', detailData: null, expanded: null };
+  }
+
+  return {
+    found: true,
+    isFallback: false,
+    canonicalCode: returnedCode || lookupCode.trim().toUpperCase(),
+    detailData: matchedItem,
+    expanded,
+  };
+}
+
 export interface InventorySyncResult {
   isFallback: boolean;
   hasChanges: boolean;
@@ -276,6 +370,7 @@ export function mergeInventorySyncWithSite(
   externalRawData: any,
   options?: {
     siteCodeOverride?: string;
+    siteNameOverride?: string;
     forceReplaceEmptyParts?: boolean;
     replaceExistingMainParts?: boolean;
   }
@@ -319,6 +414,14 @@ export function mergeInventorySyncWithSite(
 
   if (targetSiteCode && targetSiteCode !== (currentSite.siteCode || '').trim()) {
     siteLevelUpdates.siteCode = targetSiteCode;
+    hasChanges = true;
+  }
+  const targetSiteName = (options?.siteNameOverride || '').trim();
+  if (targetSiteName && targetSiteName !== (currentSite.siteName || '').trim()) {
+    siteLevelUpdates.siteName = targetSiteName;
+    hasChanges = true;
+  } else if (!currentSite.siteName && expanded.siteName) {
+    siteLevelUpdates.siteName = expanded.siteName;
     hasChanges = true;
   }
   if (!currentSite.customerName && expanded.customerName) {
@@ -559,6 +662,9 @@ export function mergeInventorySyncWithSite(
     : currentSite;
 
   const summaryParts: string[] = [];
+  if (siteLevelUpdates.siteName) {
+    summaryParts.push(`現場名を「${siteLevelUpdates.siteName}」に更新`);
+  }
   if (replacedMainPartsCount > 0) {
     summaryParts.push(`主要部品を新コードの ${replacedMainPartsCount}台 に置き換え`);
   }

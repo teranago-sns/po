@@ -15,7 +15,7 @@ import { FilePreviewModal } from '../FilePreviewModal';
 import { ConfirmModal, ConfirmModalState } from '../ConfirmModal';
 import { EventModal } from '../EventModal';
 import { RecurrenceActionScope } from '../RecurrenceActionModal';
-import { getFittingLabel, cleanPartName, expandExternalSitePayload, mergeInventorySyncWithSite, deriveInventoryPartStatus, normalizeExternalDate, groupSubPartsByFitting, normalizeFittingKey, SubPartFittingGroup } from '../../utils/siteUtils';
+import { getFittingLabel, cleanPartName, expandExternalSitePayload, mergeInventorySyncWithSite, deriveInventoryPartStatus, normalizeExternalDate, groupSubPartsByFitting, normalizeFittingKey, SubPartFittingGroup, SITE_CODE_PATTERN, extractMatchingExternalSitePayload } from '../../utils/siteUtils';
 import { uploadFile, resolveFileUrl } from '../../utils/fileUpload';
 import { SiteDashboardTab } from './SiteDashboardTab';
 import { SiteSelfInspectionTab } from './SiteSelfInspectionTab';
@@ -36,6 +36,62 @@ interface SiteDetailModalProps {
   onAddEvent?: (eventData: Omit<CalendarEvent, 'id'>) => Promise<void> | void;
   onUpdateEvent?: (updatedEvent: CalendarEvent, scope?: RecurrenceActionScope, originalInstanceDate?: string) => Promise<void> | void;
   onDeleteEvent?: (eventId: string, scope?: RecurrenceActionScope, instanceDate?: string) => Promise<void> | void;
+}
+
+const INVENTORY_LINKED_STORAGE_KEY = 'teranago_site_inventory_linked_codes_v1';
+
+function getStoredLinkedCode(siteId: string): string {
+  try {
+    const raw = localStorage.getItem(INVENTORY_LINKED_STORAGE_KEY);
+    if (!raw) return '';
+    const map = JSON.parse(raw);
+    return typeof map?.[siteId] === 'string' ? map[siteId] : '';
+  } catch {
+    return '';
+  }
+}
+
+function setStoredLinkedCode(siteId: string, siteCode: string) {
+  try {
+    const raw = localStorage.getItem(INVENTORY_LINKED_STORAGE_KEY);
+    const map = raw ? JSON.parse(raw) : {};
+    if (siteCode && siteCode.trim()) {
+      map[siteId] = siteCode.trim().toUpperCase();
+    } else {
+      delete map[siteId];
+    }
+    localStorage.setItem(INVENTORY_LINKED_STORAGE_KEY, JSON.stringify(map));
+  } catch {
+    // ignore storage errors
+  }
+}
+
+const INVENTORY_LINKED_STORAGE_KEY = 'teranago_site_inventory_linked_codes_v1';
+
+function getStoredLinkedCode(siteId: string): string {
+  try {
+    const raw = localStorage.getItem(INVENTORY_LINKED_STORAGE_KEY);
+    if (!raw) return '';
+    const map = JSON.parse(raw);
+    return typeof map?.[siteId] === 'string' ? map[siteId] : '';
+  } catch {
+    return '';
+  }
+}
+
+function setStoredLinkedCode(siteId: string, siteCode: string) {
+  try {
+    const raw = localStorage.getItem(INVENTORY_LINKED_STORAGE_KEY);
+    const map = raw ? JSON.parse(raw) : {};
+    if (siteCode && siteCode.trim()) {
+      map[siteId] = siteCode.trim().toUpperCase();
+    } else {
+      delete map[siteId];
+    }
+    localStorage.setItem(INVENTORY_LINKED_STORAGE_KEY, JSON.stringify(map));
+  } catch {
+    // ignore storage errors
+  }
 }
 
 /**
@@ -222,6 +278,31 @@ export const SiteDetailModal: React.FC<SiteDetailModalProps> = ({
   const [isLoadingSubParts, setIsLoadingSubParts] = useState(false);
   const [expandedSubPartGroups, setExpandedSubPartGroups] = useState<Record<string, boolean>>({});
   const [lastSyncedAt, setLastSyncedAt] = useState<string | null>(null);
+  const [syncedSiteCode, setSyncedSiteCode] = useState<string | null>(null);
+  const [siteCodeAutoCheck, setSiteCodeAutoCheck] = useState<{
+    status: 'idle' | 'checking' | 'found' | 'not_found';
+    code: string;
+    matchedSiteName?: string;
+    mainPartsCount?: number;
+    subPartsCount?: number;
+  }>({ status: 'idle', code: '' });
+  const prefetchedInventoryRef = React.useRef<{
+    code: string;
+    canonicalCode: string;
+    detailData: any;
+  } | null>(null);
+  const [siteNameChoiceModal, setSiteNameChoiceModal] = useState<{
+    isOpen: boolean;
+    targetSite: Site;
+    detailData: any;
+    canonicalCode: string;
+    nowTimeJst: string;
+    currentSiteName: string;
+    inventorySiteName: string;
+    mainPartsCount: number;
+    subPartsCount: number;
+  } | null>(null);
+  const [isApplyingSiteNameChoice, setIsApplyingSiteNameChoice] = useState(false);
   const [syncNotice, setSyncNotice] = useState<{
     type: 'success' | 'info' | 'warning';
     message: string;
@@ -384,6 +465,10 @@ export const SiteDetailModal: React.FC<SiteDetailModalProps> = ({
       setActiveTab('info');
       setSyncNotice(null);
       setLastSyncedAt(null);
+      setSyncedSiteCode(null);
+      setSiteCodeAutoCheck({ status: 'idle', code: '' });
+      setSiteNameChoiceModal(null);
+      prefetchedInventoryRef.current = null;
       setSubParts(site.subPartsCache || []);
       setExpandedSubPartGroups({});
       setInventoryCodeInput(site.siteCode || '');
@@ -393,7 +478,14 @@ export const SiteDetailModal: React.FC<SiteDetailModalProps> = ({
       setShowInventoryLinker(!site.siteCode || (site.mainParts || []).length === 0);
 
       if (site.siteCode && site.siteCode.trim()) {
-        syncInventoryStatus(site, { silentIfNoChange: true });
+        const isUnlinkedOnOpen =
+          (site.mainParts || []).length === 0 &&
+          (site.subPartsCache || []).length === 0 &&
+          getStoredLinkedCode(site.id).toLowerCase() !== site.siteCode.trim().toLowerCase();
+        syncInventoryStatus(site, {
+          silentIfNoChange: true,
+          detectFirstLinkOnOpen: isUnlinkedOnOpen,
+        });
       }
     } else if (!isEditingInfo) {
       setCurrentSite(prev => {
@@ -406,9 +498,81 @@ export const SiteDetailModal: React.FC<SiteDetailModalProps> = ({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [isOpen, site]);
 
+  // 現場詳細情報の編集中に新規・未同期の現場コードが正しい形式で入力された場合、在庫DBで同じコードを自動照合
+  useEffect(() => {
+    if (!isOpen || !isEditingInfo || !currentSite) {
+      setSiteCodeAutoCheck({ status: 'idle', code: '' });
+      return;
+    }
+
+    const rawCode = (infoForm.siteCode || '').trim();
+    if (!rawCode || !SITE_CODE_PATTERN.test(rawCode)) {
+      setSiteCodeAutoCheck({ status: 'idle', code: '' });
+      return;
+    }
+
+    const upperCode = rawCode.toUpperCase();
+    // すでにこの現場コードで在庫DB同期済みであれば再照合不要
+    if (syncedSiteCode && syncedSiteCode.toLowerCase() === upperCode.toLowerCase()) {
+      setSiteCodeAutoCheck({ status: 'idle', code: '' });
+      return;
+    }
+
+    const controller = new AbortController();
+    setSiteCodeAutoCheck({ status: 'checking', code: upperCode });
+
+    const timer = window.setTimeout(async () => {
+      try {
+        const res = await fetch(
+          `${API_BASE_URL}/sites/lookup/external?code=${encodeURIComponent(upperCode)}`,
+          { signal: controller.signal }
+        );
+        if (!res.ok) {
+          setSiteCodeAutoCheck({ status: 'not_found', code: upperCode });
+          return;
+        }
+        const json = await res.json();
+        const matched = extractMatchingExternalSitePayload(json, upperCode, {
+          primaryWorkerId: currentSite.primaryWorkerId,
+          primaryWorkerName: currentSite.primaryWorkerName,
+          defaultConstructionDate: currentSite.constructionDate || currentSite.startDate || '',
+        });
+
+        if (matched.found && matched.expanded) {
+          prefetchedInventoryRef.current = {
+            code: upperCode,
+            canonicalCode: matched.canonicalCode,
+            detailData: matched.detailData,
+          };
+          setSiteCodeAutoCheck({
+            status: 'found',
+            code: matched.canonicalCode,
+            matchedSiteName: matched.expanded.siteName || '',
+            mainPartsCount: matched.expanded.mainParts.length,
+            subPartsCount: matched.expanded.subParts.length,
+          });
+        } else {
+          if (prefetchedInventoryRef.current?.code === upperCode) {
+            prefetchedInventoryRef.current = null;
+          }
+          setSiteCodeAutoCheck({ status: 'not_found', code: upperCode });
+        }
+      } catch (err: any) {
+        if (err?.name === 'AbortError') return;
+        setSiteCodeAutoCheck({ status: 'not_found', code: upperCode });
+      }
+    }, 350);
+
+    return () => {
+      window.clearTimeout(timer);
+      controller.abort();
+    };
+  }, [isOpen, isEditingInfo, infoForm.siteCode, currentSite, syncedSiteCode]);
+
   const handleStartEditInfo = () => {
     if (currentSite) {
       setInfoForm({ ...currentSite });
+      setSiteCodeAutoCheck({ status: 'idle', code: '' });
       setIsEditingInfo(true);
     }
   };
@@ -416,9 +580,29 @@ export const SiteDetailModal: React.FC<SiteDetailModalProps> = ({
   const handleSaveInfo = async () => {
     if (!currentSite) return;
     const prevCode = (currentSite.siteCode || '').trim();
-    const nextCode = (
+    const rawNextCode = (
       infoForm.siteCode !== undefined ? infoForm.siteCode : (currentSite.siteCode || '')
     ).trim();
+
+    if (rawNextCode && !SITE_CODE_PATTERN.test(rawNextCode)) {
+      setConfirmModal({
+        isOpen: true,
+        title: '現場コードの入力形式エラー',
+        message: `入力された現場コード「${rawNextCode}」は入力規則に当てはまりません。\n\nアルファベット3文字＋数字3文字＋アルファベット1文字（例: NHQ136A）の形式で入力してください。`,
+        type: 'warning',
+        confirmText: '入力を修正する',
+      });
+      return;
+    }
+
+    const prefetched =
+      rawNextCode &&
+      prefetchedInventoryRef.current &&
+      prefetchedInventoryRef.current.code.toLowerCase() === rawNextCode.toLowerCase()
+        ? prefetchedInventoryRef.current
+        : null;
+    const nextCode = prefetched?.canonicalCode || (rawNextCode ? rawNextCode.toUpperCase() : '');
+
     const updated: Site = {
       ...currentSite,
       ...infoForm,
@@ -428,15 +612,32 @@ export const SiteDetailModal: React.FC<SiteDetailModalProps> = ({
     };
     setCurrentSite(updated);
     setInventoryCodeInput(nextCode);
-    await saveSiteChanges(updated);
+    const savedSite = await saveSiteChanges(updated);
     setIsEditingInfo(false);
+    setSiteCodeAutoCheck({ status: 'idle', code: '' });
 
-    // 現場コードが新規設定または別コードへ変更された場合、自動で在庫DB同期を実行
-    if (nextCode && nextCode.toLowerCase() !== prevCode.toLowerCase()) {
-      await syncInventoryStatus(updated, {
+    if (!nextCode) {
+      setSyncedSiteCode(null);
+      setStoredLinkedCode(currentSite.id, '');
+      setLastSyncedAt(null);
+      setShowInventoryLinker(true);
+      return;
+    }
+
+    const isNewlyEnteredCode = !prevCode;
+    const isChangedCode = Boolean(prevCode) && nextCode.toLowerCase() !== prevCode.toLowerCase();
+    const isNotYetSyncedForCode =
+      !syncedSiteCode || syncedSiteCode.toLowerCase() !== nextCode.toLowerCase();
+
+    // 現場コードを新規入力した場合、別コードへ変更した場合、または同期がまだされていなかった場合は
+    // 在庫データに同一コードが存在すれば自動で連携する
+    if (isNewlyEnteredCode || isChangedCode || isNotYetSyncedForCode) {
+      await syncInventoryStatus(savedSite || updated, {
         overrideSiteCode: nextCode,
         previousSiteCode: prevCode,
         manual: true,
+        autoLinkIfUnsynced: isNewlyEnteredCode || !syncedSiteCode,
+        prefetchedDetailData: prefetched?.detailData,
       });
     }
   };
@@ -458,10 +659,14 @@ export const SiteDetailModal: React.FC<SiteDetailModalProps> = ({
       manual?: boolean;
       silentIfNoChange?: boolean;
       replaceExistingMainParts?: boolean;
+      autoLinkIfUnsynced?: boolean;
+      siteNameOverride?: string;
+      chosenNameSource?: 'current' | 'inventory';
     }
   ) => {
     const syncResult = mergeInventorySyncWithSite(targetSite, detailData, {
       siteCodeOverride: lookupCode,
+      siteNameOverride: options?.siteNameOverride,
       replaceExistingMainParts: options?.replaceExistingMainParts,
     });
 
@@ -477,24 +682,50 @@ export const SiteDetailModal: React.FC<SiteDetailModalProps> = ({
       return;
     }
 
+    const linkedCode = (syncResult.updatedSite.siteCode || lookupCode).trim();
     setSubParts(syncResult.subParts);
     setLastSyncedAt(nowTimeJst);
+    setSyncedSiteCode(linkedCode);
+    setStoredLinkedCode(targetSite.id, linkedCode);
+    setShowInventoryLinker(false);
+
+    const chosenNameNote =
+      options?.chosenNameSource === 'inventory'
+        ? `在庫ツールの現場名「${syncResult.updatedSite.siteName}」を採用して連携しました`
+        : options?.chosenNameSource === 'current'
+          ? `現行の現場名「${syncResult.updatedSite.siteName}」を維持して連携しました`
+          : '';
 
     if (syncResult.hasChanges) {
       setCurrentSite(syncResult.updatedSite);
       setInfoForm(syncResult.updatedSite);
-      setInventoryCodeInput(syncResult.updatedSite.siteCode || lookupCode);
+      setInventoryCodeInput(linkedCode);
       await saveSiteChanges(syncResult.updatedSite);
-      setShowInventoryLinker(false);
       setSyncNotice({
         type: 'success',
-        message: syncResult.summaryMessage || `現場コード「${lookupCode}」の在庫情報・入出庫ステータスを最新化しました。`,
+        message: chosenNameNote
+          ? `在庫データで現場コード「${linkedCode}」を検出し、${chosenNameNote}（${syncResult.summaryMessage || `主要部品 ${syncResult.updatedSite.mainParts.length}台 / 付属部品 ${syncResult.subParts.length}件`}）。`
+          : options?.autoLinkIfUnsynced
+            ? `在庫データで同じ現場コード「${linkedCode}」を検出したため自動連携しました（${syncResult.summaryMessage || `主要部品 ${syncResult.updatedSite.mainParts.length}台 / 付属部品 ${syncResult.subParts.length}件`}）。`
+            : (syncResult.summaryMessage || `現場コード「${linkedCode}」の在庫情報・入出庫ステータスを最新化しました。`),
+        timestamp: nowTimeJst,
+      });
+    } else if (chosenNameNote) {
+      setSyncNotice({
+        type: 'success',
+        message: `在庫データで現場コード「${linkedCode}」を検出し、${chosenNameNote}。`,
+        timestamp: nowTimeJst,
+      });
+    } else if (options?.autoLinkIfUnsynced) {
+      setSyncNotice({
+        type: 'success',
+        message: `在庫データで同じ現場コード「${linkedCode}」を検出し、自動連携しました。`,
         timestamp: nowTimeJst,
       });
     } else if (options?.manual || !options?.silentIfNoChange) {
       setSyncNotice({
         type: 'info',
-        message: `在庫DBを確認しました（現場コード「${lookupCode}」の入庫日・出庫日・進捗は最新です）。`,
+        message: `在庫DBを確認しました（現場コード「${linkedCode}」の入庫日・出庫日・進捗は最新です）。`,
         timestamp: nowTimeJst,
       });
     }
@@ -509,35 +740,41 @@ export const SiteDetailModal: React.FC<SiteDetailModalProps> = ({
       manual?: boolean;
       silentIfNoChange?: boolean;
       replaceExistingMainParts?: boolean;
+      autoLinkIfUnsynced?: boolean;
+      detectFirstLinkOnOpen?: boolean;
+      prefetchedDetailData?: any;
     }
   ) => {
-    const lookupCode = (options?.overrideSiteCode || targetSite.siteCode || '').trim();
-    if (!lookupCode) {
+    const rawLookupCode = (options?.overrideSiteCode || targetSite.siteCode || '').trim();
+    if (!rawLookupCode) {
       if (options?.manual) {
         setInventoryLookupError('在庫を取り込む現場コードを入力または選択してください。');
       }
       return;
     }
+    const lookupCode = rawLookupCode.toUpperCase();
 
     setIsLoadingSubParts(true);
     setInventoryLookupError(null);
 
     try {
-      const res = await fetch(`${API_BASE_URL}/sites/lookup/external?code=${encodeURIComponent(lookupCode)}`);
-      if (!res.ok) {
-        throw new Error(`在庫DB照会に失敗しました (${res.status})`);
-      }
+      const expandOpts = {
+        primaryWorkerId: targetSite.primaryWorkerId,
+        primaryWorkerName: targetSite.primaryWorkerName,
+        defaultConstructionDate: targetSite.constructionDate || targetSite.startDate || '',
+      };
 
-      const json = await res.json();
-      let detailData: any = json.data
-        ? (Array.isArray(json.data) ? json.data[0] : json.data)
-        : (json.site || json);
+      let matched = options?.prefetchedDetailData
+        ? extractMatchingExternalSitePayload({ data: options.prefetchedDetailData }, lookupCode, expandOpts)
+        : null;
 
-      if (!detailData || typeof detailData !== 'object') {
-        detailData = {};
-      }
-      if (json.isFallback) {
-        detailData = { ...detailData, isFallback: true };
+      if (!matched || !matched.found) {
+        const res = await fetch(`${API_BASE_URL}/sites/lookup/external?code=${encodeURIComponent(lookupCode)}`);
+        if (!res.ok) {
+          throw new Error(`在庫DB照会に失敗しました (${res.status})`);
+        }
+        const json = await res.json();
+        matched = extractMatchingExternalSitePayload(json, lookupCode, expandOpts);
       }
 
       const nowTimeJst = new Date().toLocaleTimeString('ja-JP', {
@@ -547,66 +784,119 @@ export const SiteDetailModal: React.FC<SiteDetailModalProps> = ({
         second: '2-digit',
       });
 
+      if (!matched.found || !matched.expanded) {
+        if (options?.manual) {
+          setSyncNotice({
+            type: 'warning',
+            message: matched.isFallback
+              ? `現場コード「${lookupCode}」の外部在庫DBへ接続できないか未登録のため、現在のデータを維持しました。`
+              : `在庫データに同じ現場コード「${lookupCode}」は見つかりませんでした（現場コードのみ保存済み・未連携）。`,
+            timestamp: nowTimeJst,
+          });
+          setInventoryLookupError(
+            matched.isFallback
+              ? `現場コード「${lookupCode}」の在庫情報が見つからないか、外部DBに接続できませんでした。`
+              : `在庫データに現場コード「${lookupCode}」が登録されていません。`
+          );
+        }
+        return;
+      }
+
+      const canonicalCode = matched.canonicalCode;
+      const detailData = matched.detailData;
+      const previewExpanded = matched.expanded;
+
       const prevCode = (
         options?.previousSiteCode !== undefined ? options.previousSiteCode : (targetSite.siteCode || '')
       ).trim();
-      const isCodeChanged = prevCode !== '' && prevCode.toLowerCase() !== lookupCode.toLowerCase();
+      const isCodeChanged = prevCode !== '' && prevCode.toLowerCase() !== canonicalCode.toLowerCase();
       const isFirstLinkWithExistingParts = prevCode === '' && (targetSite.mainParts?.length || 0) > 0;
 
-      // 現場コードを変更（または手動部品がある現場へ初回コード連携）した場合、確認モーダルで全差し替えを確認
+      // 初めて在庫データ上でこの現場コードを検出した場合の判定
+      const storedLinkedCode = getStoredLinkedCode(targetSite.id);
+      const isFirstDetection =
+        Boolean(options?.autoLinkIfUnsynced || options?.detectFirstLinkOnOpen) &&
+        storedLinkedCode.toLowerCase() !== canonicalCode.toLowerCase();
+
+      if (isFirstDetection) {
+        const currentName = (targetSite.siteName || '').trim();
+        const inventoryName = (previewExpanded.siteName || '').trim();
+        const hasSiteNameDiff = Boolean(
+          currentName && inventoryName && currentName !== inventoryName
+        );
+
+        if (hasSiteNameDiff) {
+          // 現場名に違いがある場合は、検出通知とあわせて双方の現場名を表示し、現行か在庫ツールのどちらかを選択させる
+          setSiteNameChoiceModal({
+            isOpen: true,
+            targetSite,
+            detailData,
+            canonicalCode,
+            nowTimeJst,
+            currentSiteName: currentName,
+            inventorySiteName: inventoryName,
+            mainPartsCount: previewExpanded.mainParts.length,
+            subPartsCount: previewExpanded.subParts.length,
+          });
+          return;
+        }
+
+        // 現場名が一致（または片方が未設定）の場合はそのまま自動連携し、初回検出・連携の通知ポップアップを表示
+        await applyInventorySyncResult(targetSite, detailData, canonicalCode, nowTimeJst, {
+          manual: true,
+          autoLinkIfUnsynced: true,
+          replaceExistingMainParts: options?.replaceExistingMainParts,
+        });
+
+        const resolvedName = currentName || inventoryName;
+        setConfirmModal({
+          isOpen: true,
+          title: '在庫データで現場コードを検出しました',
+          message: `在庫ツールで同じ現場コード「${canonicalCode}」${resolvedName ? `（${resolvedName}）` : ''}を初めて検出したため、自動で連携しました。\n\n・主要部品: ${previewExpanded.mainParts.length}台\n・付属部品: ${previewExpanded.subParts.length}件`,
+          type: 'success',
+          confirmText: 'OK',
+        });
+        return;
+      }
+
+      // 既に別コードで連携済みの現場コードを変更した場合（または主要部品タブから手動上書き連携した場合）は確認モーダルを表示
       if (
+        !options?.autoLinkIfUnsynced &&
         options?.manual &&
         options?.replaceExistingMainParts === undefined &&
         (isCodeChanged || isFirstLinkWithExistingParts) &&
-        (targetSite.mainParts?.length || 0) > 0
+        (targetSite.mainParts?.length || 0) > 0 &&
+        previewExpanded.mainParts.length > 0
       ) {
-        const previewExpanded = expandExternalSitePayload(detailData, {
-          primaryWorkerId: targetSite.primaryWorkerId,
-          primaryWorkerName: targetSite.primaryWorkerName,
-          defaultConstructionDate: targetSite.constructionDate || targetSite.startDate || '',
+        setConfirmModal({
+          isOpen: true,
+          title: '在庫データによる主要部品の置き換え確認',
+          message: `現場コードを「${prevCode || '未連携'}」→「${canonicalCode}」へ連携します。\n\n現在登録されている主要部品（${targetSite.mainParts.length}台）を、現場コード「${canonicalCode}」の在庫データ（主要部品 ${previewExpanded.mainParts.length}台 / 付属部品 ${previewExpanded.subParts.length}件）で置き換えますか？`,
+          confirmText: `在庫データ（${previewExpanded.mainParts.length}台）で置き換える`,
+          cancelText: '既存部品を維持する',
+          type: 'info',
+          onConfirm: () => {
+            applyInventorySyncResult(targetSite, detailData, canonicalCode, nowTimeJst, {
+              manual: true,
+              replaceExistingMainParts: true,
+            });
+          },
+          onCancel: () => {
+            setSyncNotice({
+              type: 'info',
+              message: `既存の主要部品（${targetSite.mainParts.length}台）を維持しました。`,
+              timestamp: nowTimeJst,
+            });
+          },
         });
-
-        if (previewExpanded.isFallback) {
-          setSyncNotice({
-            type: 'warning',
-            message: `現場コード「${lookupCode}」の外部在庫DBへ接続できないか未登録のため、現在のデータを維持しました。`,
-            timestamp: nowTimeJst,
-          });
-          setInventoryLookupError(`現場コード「${lookupCode}」の在庫情報が見つからないか、外部DBに接続できませんでした。`);
-          return;
-        }
-
-        if (previewExpanded.mainParts.length > 0) {
-          setConfirmModal({
-            isOpen: true,
-            title: '在庫データによる主要部品の置き換え確認',
-            message: `現場コードを「${prevCode || '未連携'}」→「${lookupCode}」へ連携します。\n\n現在登録されている主要部品（${targetSite.mainParts.length}台）を、現場コード「${lookupCode}」の在庫データ（主要部品 ${previewExpanded.mainParts.length}台 / 付属部品 ${previewExpanded.subParts.length}件）で置き換えますか？`,
-            confirmText: `在庫データ（${previewExpanded.mainParts.length}台）で置き換える`,
-            cancelText: '既存部品を維持する',
-            type: 'info',
-            onConfirm: () => {
-              applyInventorySyncResult(targetSite, detailData, lookupCode, nowTimeJst, {
-                manual: true,
-                replaceExistingMainParts: true,
-              });
-            },
-            onCancel: () => {
-              // 既存部品を残したまま未マッチ部品のみ追記・同期したい場合はマージせずそのまま維持
-              setSyncNotice({
-                type: 'info',
-                message: `既存の主要部品（${targetSite.mainParts.length}台）を維持しました。`,
-                timestamp: nowTimeJst,
-              });
-            },
-          });
-          return;
-        }
+        return;
       }
 
-      await applyInventorySyncResult(targetSite, detailData, lookupCode, nowTimeJst, {
+      await applyInventorySyncResult(targetSite, detailData, canonicalCode, nowTimeJst, {
         manual: options?.manual,
         silentIfNoChange: options?.silentIfNoChange,
         replaceExistingMainParts: options?.replaceExistingMainParts,
+        autoLinkIfUnsynced: options?.autoLinkIfUnsynced,
       });
     } catch (e: any) {
       console.warn('Failed to sync inventory status:', e);
@@ -615,6 +905,33 @@ export const SiteDetailModal: React.FC<SiteDetailModalProps> = ({
       }
     } finally {
       setIsLoadingSubParts(false);
+    }
+  };
+
+  // 初回検出時の現場名選択（現行 vs 在庫ツール）確定ハンドラ
+  const handleConfirmSiteNameChoice = async (choice: 'current' | 'inventory') => {
+    if (!siteNameChoiceModal || isApplyingSiteNameChoice) return;
+    setIsApplyingSiteNameChoice(true);
+    try {
+      const chosenName =
+        choice === 'inventory'
+          ? siteNameChoiceModal.inventorySiteName
+          : siteNameChoiceModal.currentSiteName;
+      await applyInventorySyncResult(
+        siteNameChoiceModal.targetSite,
+        siteNameChoiceModal.detailData,
+        siteNameChoiceModal.canonicalCode,
+        siteNameChoiceModal.nowTimeJst,
+        {
+          manual: true,
+          autoLinkIfUnsynced: true,
+          siteNameOverride: chosenName,
+          chosenNameSource: choice,
+        }
+      );
+      setSiteNameChoiceModal(null);
+    } finally {
+      setIsApplyingSiteNameChoice(false);
     }
   };
 
@@ -702,7 +1019,7 @@ export const SiteDetailModal: React.FC<SiteDetailModalProps> = ({
   };
 
   // サーバーへ変更を保存
-  const saveSiteChanges = async (targetSite: Site) => {
+  const saveSiteChanges = async (targetSite: Site): Promise<Site | null> => {
     setIsSaving(true);
     setSaveError(null);
     try {
@@ -718,10 +1035,13 @@ export const SiteDetailModal: React.FC<SiteDetailModalProps> = ({
       if (json.success && json.site) {
         onUpdateSite(json.site);
         setCurrentSite(json.site);
+        return json.site;
       }
+      return targetSite;
     } catch (err: any) {
       console.error('Save site error:', err);
       setSaveError(err.message || '更新に失敗しました。');
+      return null;
     } finally {
       setIsSaving(false);
     }
@@ -2117,6 +2437,13 @@ export const SiteDetailModal: React.FC<SiteDetailModalProps> = ({
               infoForm={infoForm}
               setInfoForm={setInfoForm}
               isSaving={isSaving}
+              isInventorySynced={Boolean(
+                syncedSiteCode &&
+                currentSite.siteCode &&
+                syncedSiteCode.toLowerCase() === currentSite.siteCode.trim().toLowerCase()
+              )}
+              isSyncingInventory={isLoadingSubParts}
+              siteCodeAutoCheck={siteCodeAutoCheck}
               onStartEditInfo={handleStartEditInfo}
               onSaveInfo={handleSaveInfo}
               onCancelEditInfo={handleCancelEditInfo}
@@ -2515,6 +2842,166 @@ export const SiteDetailModal: React.FC<SiteDetailModalProps> = ({
           onClose={() => setIsPreviewOpen(false)}
           file={previewFile}
         />
+      )}
+
+      {/* 在庫ツール初回検出・現場名選択ポップアップ */}
+      {siteNameChoiceModal?.isOpen && (
+        <div
+          onClick={(e) => e.stopPropagation()}
+          onMouseDown={(e) => e.stopPropagation()}
+          onMouseUp={(e) => e.stopPropagation()}
+          className="fixed inset-0 z-[60] flex items-center justify-center p-4 bg-slate-900/55 backdrop-blur-sm animate-in fade-in duration-200"
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="bg-white rounded-2xl shadow-2xl border border-slate-200 max-w-lg w-full overflow-hidden"
+          >
+            <div className="px-6 py-4 bg-emerald-50/80 border-b border-emerald-100 flex items-start gap-3">
+              <div className="p-2.5 rounded-xl bg-white border border-emerald-200 shrink-0">
+                <Database className="w-5 h-5 text-emerald-600" />
+              </div>
+              <div className="min-w-0 flex-1">
+                <h3 className="text-base font-bold text-slate-900">
+                  在庫データで現場コードを検出しました
+                </h3>
+                <p className="text-xs text-emerald-800 mt-0.5 leading-relaxed">
+                  現場コード「<span className="font-mono font-bold">{siteNameChoiceModal.canonicalCode}</span>」
+                  （主要部品 {siteNameChoiceModal.mainPartsCount}台 / 付属部品 {siteNameChoiceModal.subPartsCount}件）を検出したため、在庫データと連携します。
+                </p>
+              </div>
+            </div>
+
+            <div className="p-6 space-y-4">
+              <p className="text-xs text-slate-700 leading-relaxed">
+                現行の現場詳細情報と在庫ツールで<span className="font-bold text-slate-900">現場名に違い</span>があります。連携後に使用する現場名を選択してください。
+              </p>
+
+              <div className="space-y-2.5">
+                <div className="p-3.5 rounded-xl border border-slate-200 bg-slate-50/70">
+                  <div className="flex items-center gap-2 mb-1">
+                    <span className="px-2 py-0.5 rounded text-[10px] font-bold bg-slate-200 text-slate-700 whitespace-nowrap">
+                      現行（現場詳細情報）
+                    </span>
+                  </div>
+                  <p className="text-sm font-bold text-slate-900 break-words">
+                    {siteNameChoiceModal.currentSiteName}
+                  </p>
+                </div>
+
+                <div className="p-3.5 rounded-xl border border-indigo-200 bg-indigo-50/60">
+                  <div className="flex items-center gap-2 mb-1">
+                    <span className="px-2 py-0.5 rounded text-[10px] font-bold bg-indigo-600 text-white whitespace-nowrap">
+                      在庫ツール
+                    </span>
+                  </div>
+                  <p className="text-sm font-bold text-indigo-950 break-words">
+                    {siteNameChoiceModal.inventorySiteName}
+                  </p>
+                </div>
+              </div>
+            </div>
+
+            <div className="px-6 py-4 bg-slate-50 border-t border-slate-100 flex flex-wrap items-center justify-end gap-2.5">
+              <button
+                type="button"
+                disabled={isApplyingSiteNameChoice}
+                onClick={() => handleConfirmSiteNameChoice('current')}
+                className="px-4 py-2 text-xs font-bold text-slate-800 bg-white hover:bg-slate-100 border border-slate-300 rounded-lg shadow-xs transition cursor-pointer disabled:opacity-50 whitespace-nowrap"
+              >
+                現行の現場名で連携
+              </button>
+              <button
+                type="button"
+                disabled={isApplyingSiteNameChoice}
+                onClick={() => handleConfirmSiteNameChoice('inventory')}
+                className="px-4 py-2 text-xs font-bold text-white bg-indigo-600 hover:bg-indigo-700 rounded-lg shadow-xs transition cursor-pointer disabled:opacity-50 flex items-center gap-1.5 whitespace-nowrap"
+              >
+                {isApplyingSiteNameChoice && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
+                <span>在庫ツールの現場名で連携</span>
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* 在庫ツール初回検出・現場名選択ポップアップ */}
+      {siteNameChoiceModal?.isOpen && (
+        <div
+          onClick={(e) => e.stopPropagation()}
+          onMouseDown={(e) => e.stopPropagation()}
+          onMouseUp={(e) => e.stopPropagation()}
+          className="fixed inset-0 z-[60] flex items-center justify-center p-4 bg-slate-900/55 backdrop-blur-sm animate-in fade-in duration-200"
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="bg-white rounded-2xl shadow-2xl border border-slate-200 max-w-lg w-full overflow-hidden"
+          >
+            <div className="px-6 py-4 bg-emerald-50/80 border-b border-emerald-100 flex items-start gap-3">
+              <div className="p-2.5 rounded-xl bg-white border border-emerald-200 shrink-0">
+                <Database className="w-5 h-5 text-emerald-600" />
+              </div>
+              <div className="min-w-0 flex-1">
+                <h3 className="text-base font-bold text-slate-900">
+                  在庫データで現場コードを検出しました
+                </h3>
+                <p className="text-xs text-emerald-800 mt-0.5 leading-relaxed">
+                  現場コード「<span className="font-mono font-bold">{siteNameChoiceModal.canonicalCode}</span>」
+                  （主要部品 {siteNameChoiceModal.mainPartsCount}台 / 付属部品 {siteNameChoiceModal.subPartsCount}件）を検出したため、在庫データと連携します。
+                </p>
+              </div>
+            </div>
+
+            <div className="p-6 space-y-4">
+              <p className="text-xs text-slate-700 leading-relaxed">
+                現行の現場詳細情報と在庫ツールで<span className="font-bold text-slate-900">現場名に違い</span>があります。連携後に使用する現場名を選択してください。
+              </p>
+
+              <div className="space-y-2.5">
+                <div className="p-3.5 rounded-xl border border-slate-200 bg-slate-50/70">
+                  <div className="flex items-center gap-2 mb-1">
+                    <span className="px-2 py-0.5 rounded text-[10px] font-bold bg-slate-200 text-slate-700 whitespace-nowrap">
+                      現行（現場詳細情報）
+                    </span>
+                  </div>
+                  <p className="text-sm font-bold text-slate-900 break-words">
+                    {siteNameChoiceModal.currentSiteName}
+                  </p>
+                </div>
+
+                <div className="p-3.5 rounded-xl border border-indigo-200 bg-indigo-50/60">
+                  <div className="flex items-center gap-2 mb-1">
+                    <span className="px-2 py-0.5 rounded text-[10px] font-bold bg-indigo-600 text-white whitespace-nowrap">
+                      在庫ツール
+                    </span>
+                  </div>
+                  <p className="text-sm font-bold text-indigo-950 break-words">
+                    {siteNameChoiceModal.inventorySiteName}
+                  </p>
+                </div>
+              </div>
+            </div>
+
+            <div className="px-6 py-4 bg-slate-50 border-t border-slate-100 flex flex-wrap items-center justify-end gap-2.5">
+              <button
+                type="button"
+                disabled={isApplyingSiteNameChoice}
+                onClick={() => handleConfirmSiteNameChoice('current')}
+                className="px-4 py-2 text-xs font-bold text-slate-800 bg-white hover:bg-slate-100 border border-slate-300 rounded-lg shadow-xs transition cursor-pointer disabled:opacity-50 whitespace-nowrap"
+              >
+                現行の現場名で連携
+              </button>
+              <button
+                type="button"
+                disabled={isApplyingSiteNameChoice}
+                onClick={() => handleConfirmSiteNameChoice('inventory')}
+                className="px-4 py-2 text-xs font-bold text-white bg-indigo-600 hover:bg-indigo-700 rounded-lg shadow-xs transition cursor-pointer disabled:opacity-50 flex items-center gap-1.5 whitespace-nowrap"
+              >
+                {isApplyingSiteNameChoice && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
+                <span>在庫ツールの現場名で連携</span>
+              </button>
+            </div>
+          </div>
+        </div>
       )}
 
       <ConfirmModal

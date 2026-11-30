@@ -4,10 +4,10 @@
  * その日の何番目のバージョンかを示すデイリー番号 (#1, #2, ...) を更新してください。
  */
 export const APP_VERSION = {
-  version: '2026.11.27.8',
-  date: '2026-11-27',
-  releaseNumber: 8,
+  version: '2026.11.30.3',
+  date: '2026-11-30',
+  releaseNumber: 3,
   timeZone: 'Asia/Tokyo (JST)',
-  display: 'v2026.11.27 #8 (JST)',
-  description: '点検予定カードの未記入備考欄をコンパクトな「付箋アイコン＋」ボタンに縮小し、備考記入済みカードを一目で判別できるよう改善'
+  display: 'v2026.11.30 #3 (JST)',
+  description: '在庫データで現場コードを初めて検出した際に連携通知を表示し、現行と在庫ツールで現場名が異なる場合は双方を比較して選択できるポップアップを追加'
 } as const;

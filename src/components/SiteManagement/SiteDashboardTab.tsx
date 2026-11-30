@@ -1,12 +1,15 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
+  AlertTriangle,
   Building,
   Calendar,
+  CheckCircle2,
   ChevronDown,
   ChevronRight,
   ChevronsDown,
   ChevronsUp,
   Clock,
+  Database,
   Download,
   Edit3,
   ExternalLink,
@@ -15,6 +18,7 @@ import {
   HardHat,
   Image as ImageIcon,
   Layers,
+  Loader2,
   MessageSquare,
   Paperclip,
   Save,
@@ -28,6 +32,7 @@ import { API_BASE_URL, appendAuthTokenToUrl } from '../../config/api';
 import { resolveFileUrl } from '../../utils/fileUpload';
 import { getAvatarUrl, handleAvatarError } from '../../utils/avatar';
 import { triggerOpenUserModal } from '../../utils/userModal';
+import { SITE_CODE_PATTERN } from '../../utils/siteUtils';
 
 interface SiteDashboardTabProps {
   currentSite: Site;
@@ -41,6 +46,15 @@ interface SiteDashboardTabProps {
   infoForm: Partial<Site>;
   setInfoForm: React.Dispatch<React.SetStateAction<Partial<Site>>>;
   isSaving: boolean;
+  isInventorySynced?: boolean;
+  isSyncingInventory?: boolean;
+  siteCodeAutoCheck?: {
+    status: 'idle' | 'checking' | 'found' | 'not_found';
+    code: string;
+    matchedSiteName?: string;
+    mainPartsCount?: number;
+    subPartsCount?: number;
+  };
   onStartEditInfo: () => void;
   onSaveInfo: () => void;
   onCancelEditInfo: () => void;
@@ -142,6 +156,9 @@ export const SiteDashboardTab: React.FC<SiteDashboardTabProps> = ({
   infoForm,
   setInfoForm,
   isSaving,
+  isInventorySynced = false,
+  isSyncingInventory = false,
+  siteCodeAutoCheck,
   onStartEditInfo,
   onSaveInfo,
   onCancelEditInfo,
@@ -677,16 +694,34 @@ export const SiteDashboardTab: React.FC<SiteDashboardTabProps> = ({
                     <dt className="text-[11px] font-semibold text-slate-500">現場コード</dt>
                     <dd className="mt-0.5 flex flex-wrap items-center gap-2">
                       {currentSite.siteCode ? (
-                        <a
-                          href={`https://sql.teranago.synology.me/genba?code=${encodeURIComponent(currentSite.siteCode.trim())}`}
-                          target="_blank"
-                          rel="noopener noreferrer"
-                          className="inline-flex items-center gap-1 font-mono font-bold text-indigo-700 hover:text-indigo-900 hover:underline"
-                          title={`現場コード「${currentSite.siteCode}」の外部データを新規ウインドウで開く`}
-                        >
-                          <span>{currentSite.siteCode}</span>
-                          <ExternalLink className="w-3 h-3 text-indigo-500" />
-                        </a>
+                        <>
+                          <a
+                            href={`https://sql.teranago.synology.me/genba?code=${encodeURIComponent(currentSite.siteCode.trim())}`}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            className="inline-flex items-center gap-1 font-mono font-bold text-indigo-700 hover:text-indigo-900 hover:underline"
+                            title={`現場コード「${currentSite.siteCode}」の外部データを新規ウインドウで開く`}
+                          >
+                            <span>{currentSite.siteCode}</span>
+                            <ExternalLink className="w-3 h-3 text-indigo-500" />
+                          </a>
+                          {isSyncingInventory ? (
+                            <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-indigo-50 border border-indigo-200 text-indigo-700 text-[10px] font-bold whitespace-nowrap">
+                              <Loader2 className="w-2.5 h-2.5 animate-spin" />
+                              <span>在庫照合中</span>
+                            </span>
+                          ) : isInventorySynced ? (
+                            <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-emerald-50 border border-emerald-200 text-emerald-700 text-[10px] font-bold whitespace-nowrap">
+                              <CheckCircle2 className="w-2.5 h-2.5" />
+                              <span>在庫連携済</span>
+                            </span>
+                          ) : (
+                            <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-amber-50 border border-amber-200 text-amber-700 text-[10px] font-bold whitespace-nowrap">
+                              <Database className="w-2.5 h-2.5" />
+                              <span>在庫未同期</span>
+                            </span>
+                          )}
+                        </>
                       ) : (
                         <span className="text-slate-400">未連携</span>
                       )}
@@ -798,13 +833,68 @@ export const SiteDashboardTab: React.FC<SiteDashboardTabProps> = ({
                         </a>
                       )}
                     </div>
-                    <input
-                      type="text"
-                      value={infoForm.siteCode || ''}
-                      onChange={(e) => setInfoForm((prev) => ({ ...prev, siteCode: e.target.value }))}
-                      placeholder="未連携時は空欄可（在庫同期は「主要部品」タブから実行）"
-                      className="w-full px-2.5 py-1.5 bg-white border border-slate-300 rounded-lg text-xs font-mono font-bold text-indigo-900 focus:ring-1 focus:ring-indigo-500"
-                    />
+                    {(() => {
+                      const trimmedCode = (infoForm.siteCode || '').trim();
+                      const isSiteCodeInvalid = trimmedCode.length > 0 && !SITE_CODE_PATTERN.test(trimmedCode);
+                      return (
+                        <>
+                          <input
+                            type="text"
+                            value={infoForm.siteCode || ''}
+                            onChange={(e) => setInfoForm((prev) => ({ ...prev, siteCode: e.target.value }))}
+                            placeholder="例: NHQ136A（未連携時は空欄可）"
+                            aria-invalid={isSiteCodeInvalid}
+                            className={`w-full px-2.5 py-1.5 rounded-lg text-xs font-mono font-bold focus:outline-none focus:ring-1 transition-colors ${
+                              isSiteCodeInvalid
+                                ? 'bg-rose-50/50 border border-rose-400 text-rose-900 focus:ring-rose-500'
+                                : 'bg-white border border-slate-300 text-indigo-900 focus:ring-indigo-500'
+                            }`}
+                          />
+                          {isSiteCodeInvalid && (
+                            <div
+                              role="alert"
+                              className="mt-1.5 px-2.5 py-1.5 rounded-lg bg-rose-50 border border-rose-200 text-rose-700 text-[11px] leading-snug flex items-start gap-1.5"
+                            >
+                              <AlertTriangle className="w-3.5 h-3.5 text-rose-600 shrink-0 mt-0.5" />
+                              <span>
+                                現場コードの形式が正しくありません。「アルファベット3文字＋数字3文字＋アルファベット1文字」（例: NHQ136A）で入力してください。
+                              </span>
+                            </div>
+                          )}
+                          {!isSiteCodeInvalid && siteCodeAutoCheck && siteCodeAutoCheck.status === 'checking' && (
+                            <div className="mt-1.5 px-2.5 py-1.5 rounded-lg bg-indigo-50/70 border border-indigo-200 text-indigo-700 text-[11px] leading-snug flex items-center gap-1.5">
+                              <Loader2 className="w-3.5 h-3.5 animate-spin shrink-0" />
+                              <span>在庫データに同じ現場コード「{siteCodeAutoCheck.code}」があるか確認中...</span>
+                            </div>
+                          )}
+                          {!isSiteCodeInvalid && siteCodeAutoCheck && siteCodeAutoCheck.status === 'found' && (
+                            <div className="mt-1.5 px-2.5 py-1.5 rounded-lg bg-emerald-50 border border-emerald-200 text-emerald-800 text-[11px] leading-snug flex items-start gap-1.5">
+                              <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600 shrink-0 mt-0.5" />
+                              <span>
+                                在庫データに同じ現場コード「<span className="font-mono font-bold">{siteCodeAutoCheck.code}</span>」
+                                {siteCodeAutoCheck.matchedSiteName ? `（${siteCodeAutoCheck.matchedSiteName}）` : ''}
+                                を検出しました（主要部品 {siteCodeAutoCheck.mainPartsCount ?? 0}台 / 付属部品 {siteCodeAutoCheck.subPartsCount ?? 0}件）。「保存」すると自動で連携します。
+                                {siteCodeAutoCheck.matchedSiteName &&
+                                  (infoForm.siteName || currentSite.siteName || '').trim() &&
+                                  siteCodeAutoCheck.matchedSiteName.trim() !== (infoForm.siteName || currentSite.siteName || '').trim() && (
+                                    <span className="block mt-0.5 font-bold text-amber-800">
+                                      ※現行の現場名と異なるため、保存時にどちらの現場名を使用するか選択できます。
+                                    </span>
+                                  )}
+                              </span>
+                            </div>
+                          )}
+                          {!isSiteCodeInvalid && siteCodeAutoCheck && siteCodeAutoCheck.status === 'not_found' && (
+                            <div className="mt-1.5 px-2.5 py-1.5 rounded-lg bg-slate-50 border border-slate-200 text-slate-600 text-[11px] leading-snug flex items-start gap-1.5">
+                              <Database className="w-3.5 h-3.5 text-slate-400 shrink-0 mt-0.5" />
+                              <span>
+                                在庫データに一致する現場コード「<span className="font-mono font-bold">{siteCodeAutoCheck.code}</span>」は見つかりませんでした（現場コードのみ保存できます）。
+                              </span>
+                            </div>
+                          )}
+                        </>
+                      );
+                    })()}
                   </div>
                   <div>
                     <label className="block text-[11px] font-bold text-slate-700 mb-1">現場名</label>
