@@ -128,6 +128,7 @@ export default function DocumentManager({
   const [verChangeNote, setVerChangeNote] = useState('');
   const [verFiles, setVerFiles] = useState<File[]>([]);
   const [isSubmittingVer, setIsSubmittingVer] = useState(false);
+  const [isVerDragActive, setIsVerDragActive] = useState(false);
 
   const fileInputRef = useRef<HTMLInputElement>(null);
   const verFileInputRef = useRef<HTMLInputElement>(null);
@@ -491,13 +492,30 @@ export default function DocumentManager({
     setSelectedItemForVersion(item);
     setVerChangeNote('');
     setVerFiles([]);
+    setIsVerDragActive(false);
     setShowVersionModal(true);
   };
 
   const handleVerFileChange = (e: React.ChangeEvent<HTMLInputElement>) => {
     if (e.target.files && e.target.files.length > 0) {
-      setVerFiles(Array.from(e.target.files));
+      const newFiles = Array.from(e.target.files);
+      setVerFiles(prev => [...prev, ...newFiles]);
+      e.target.value = '';
     }
+  };
+
+  const handleDropVerFiles = (e: React.DragEvent) => {
+    e.preventDefault();
+    e.stopPropagation();
+    setIsVerDragActive(false);
+    if (e.dataTransfer.files && e.dataTransfer.files.length > 0) {
+      const newFiles = Array.from(e.dataTransfer.files);
+      setVerFiles(prev => [...prev, ...newFiles]);
+    }
+  };
+
+  const handleRemoveVerFile = (idx: number) => {
+    setVerFiles(prev => prev.filter((_, i) => i !== idx));
   };
 
   const handleSubmitNewVersion = async (e: React.FormEvent) => {
@@ -1703,11 +1721,24 @@ export default function DocumentManager({
 
               <div>
                 <label className="block text-xs font-bold text-slate-700 mb-1.5">
-                  差し替え・追加ファイル <span className="text-rose-500">*</span>
+                  差し替え・追加ファイル (複数選択・ドラッグ対応) <span className="text-rose-500">*</span>
                 </label>
                 <div
+                  onDragEnter={(e) => { e.preventDefault(); e.stopPropagation(); setIsVerDragActive(true); }}
+                  onDragOver={(e) => { e.preventDefault(); e.stopPropagation(); setIsVerDragActive(true); }}
+                  onDragLeave={(e) => {
+                    e.preventDefault();
+                    if (!e.currentTarget.contains(e.relatedTarget as Node)) {
+                      setIsVerDragActive(false);
+                    }
+                  }}
+                  onDrop={handleDropVerFiles}
                   onClick={() => verFileInputRef.current?.click()}
-                  className="p-6 border-2 border-dashed border-slate-200 hover:border-indigo-400 rounded-2xl text-center cursor-pointer bg-slate-50/60"
+                  className={`p-6 border-2 border-dashed rounded-2xl text-center cursor-pointer transition-all ${
+                    isVerDragActive
+                      ? 'border-indigo-500 bg-indigo-50/60 scale-[0.99]'
+                      : 'border-slate-200 hover:border-indigo-400 bg-slate-50/60'
+                  }`}
                 >
                   <input
                     ref={verFileInputRef}
@@ -1716,20 +1747,41 @@ export default function DocumentManager({
                     onChange={handleVerFileChange}
                     className="hidden"
                   />
-                  <div className="flex flex-col items-center justify-center gap-1">
-                    <Upload className="w-5 h-5 text-indigo-500 mb-1" />
-                    <span className="text-xs font-bold text-slate-700">ファイルを選択 (複数選択可)</span>
+                  <div className="flex flex-col items-center justify-center gap-1.5 pointer-events-none">
+                    <div className="w-10 h-10 rounded-full bg-indigo-50 flex items-center justify-center text-indigo-600 mb-1">
+                      <Upload className="w-5 h-5" />
+                    </div>
+                    <p className="text-xs font-bold text-slate-700">
+                      クリックしてファイルを選択、またはここにドラッグ＆ドロップ
+                    </p>
+                    <p className="text-[11px] text-slate-400">
+                      複数ファイルをまとめて新バージョンとして登録可能
+                    </p>
                   </div>
                 </div>
 
                 {verFiles.length > 0 && (
-                  <div className="mt-2 space-y-1">
-                    {verFiles.map((f, i) => (
-                      <div key={i} className="flex items-center justify-between p-2 bg-white border border-slate-200 rounded-lg text-xs">
-                        <span className="truncate">{f.name}</span>
-                        <span className="text-slate-400">({formatBytes(f.size)})</span>
-                      </div>
-                    ))}
+                  <div className="mt-3 space-y-1.5">
+                    <p className="text-xs font-bold text-slate-600">添付予定ファイル ({verFiles.length}件):</p>
+                    <div className="max-h-36 overflow-y-auto space-y-1 pr-1">
+                      {verFiles.map((f, i) => (
+                        <div key={i} className="flex items-center justify-between p-2 bg-white border border-slate-200 rounded-xl text-xs">
+                          <div className="flex items-center gap-2 truncate min-w-0">
+                            {getFileIcon(f.name)}
+                            <span className="truncate font-medium text-slate-700">{f.name}</span>
+                            <span className="text-[10px] text-slate-400 shrink-0">({formatBytes(f.size)})</span>
+                          </div>
+                          <button
+                            type="button"
+                            onClick={() => handleRemoveVerFile(i)}
+                            className="p-1 text-slate-400 hover:text-rose-500 rounded-md cursor-pointer"
+                            title="ファイルを削除"
+                          >
+                            <X className="w-3.5 h-3.5" />
+                          </button>
+                        </div>
+                      ))}
+                    </div>
                   </div>
                 )}
               </div>

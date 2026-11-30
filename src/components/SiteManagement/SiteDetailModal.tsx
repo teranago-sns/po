@@ -66,7 +66,6 @@ function setStoredLinkedCode(siteId: string, siteCode: string) {
   }
 }
 
-
 /**
  * Windows UNCパス (\volume1\Teraoka-Sekkei\share\02-施工図PDF\現場A\平面図.pdf 等) や Z:\share\02-施工図PDF\現場A\平面図.pdf
  * から 02-施工図PDF 内の相対パス (例: 現場A/平面図.pdf) を自動補正するヘルパー
@@ -2815,86 +2814,6 @@ export const SiteDetailModal: React.FC<SiteDetailModalProps> = ({
           onClose={() => setIsPreviewOpen(false)}
           file={previewFile}
         />
-      )}
-
-      {/* 在庫ツール初回検出・現場名選択ポップアップ */}
-      {siteNameChoiceModal?.isOpen && (
-        <div
-          onClick={(e) => e.stopPropagation()}
-          onMouseDown={(e) => e.stopPropagation()}
-          onMouseUp={(e) => e.stopPropagation()}
-          className="fixed inset-0 z-[60] flex items-center justify-center p-4 bg-slate-900/55 backdrop-blur-sm animate-in fade-in duration-200"
-        >
-          <div
-            onClick={(e) => e.stopPropagation()}
-            className="bg-white rounded-2xl shadow-2xl border border-slate-200 max-w-lg w-full overflow-hidden"
-          >
-            <div className="px-6 py-4 bg-emerald-50/80 border-b border-emerald-100 flex items-start gap-3">
-              <div className="p-2.5 rounded-xl bg-white border border-emerald-200 shrink-0">
-                <Database className="w-5 h-5 text-emerald-600" />
-              </div>
-              <div className="min-w-0 flex-1">
-                <h3 className="text-base font-bold text-slate-900">
-                  在庫データで現場コードを検出しました
-                </h3>
-                <p className="text-xs text-emerald-800 mt-0.5 leading-relaxed">
-                  現場コード「<span className="font-mono font-bold">{siteNameChoiceModal.canonicalCode}</span>」
-                  （主要部品 {siteNameChoiceModal.mainPartsCount}台 / 付属部品 {siteNameChoiceModal.subPartsCount}件）を検出したため、在庫データと連携します。
-                </p>
-              </div>
-            </div>
-
-            <div className="p-6 space-y-4">
-              <p className="text-xs text-slate-700 leading-relaxed">
-                現行の現場詳細情報と在庫ツールで<span className="font-bold text-slate-900">現場名に違い</span>があります。連携後に使用する現場名を選択してください。
-              </p>
-
-              <div className="space-y-2.5">
-                <div className="p-3.5 rounded-xl border border-slate-200 bg-slate-50/70">
-                  <div className="flex items-center gap-2 mb-1">
-                    <span className="px-2 py-0.5 rounded text-[10px] font-bold bg-slate-200 text-slate-700 whitespace-nowrap">
-                      現行（現場詳細情報）
-                    </span>
-                  </div>
-                  <p className="text-sm font-bold text-slate-900 break-words">
-                    {siteNameChoiceModal.currentSiteName}
-                  </p>
-                </div>
-
-                <div className="p-3.5 rounded-xl border border-indigo-200 bg-indigo-50/60">
-                  <div className="flex items-center gap-2 mb-1">
-                    <span className="px-2 py-0.5 rounded text-[10px] font-bold bg-indigo-600 text-white whitespace-nowrap">
-                      在庫ツール
-                    </span>
-                  </div>
-                  <p className="text-sm font-bold text-indigo-950 break-words">
-                    {siteNameChoiceModal.inventorySiteName}
-                  </p>
-                </div>
-              </div>
-            </div>
-
-            <div className="px-6 py-4 bg-slate-50 border-t border-slate-100 flex flex-wrap items-center justify-end gap-2.5">
-              <button
-                type="button"
-                disabled={isApplyingSiteNameChoice}
-                onClick={() => handleConfirmSiteNameChoice('current')}
-                className="px-4 py-2 text-xs font-bold text-slate-800 bg-white hover:bg-slate-100 border border-slate-300 rounded-lg shadow-xs transition cursor-pointer disabled:opacity-50 whitespace-nowrap"
-              >
-                現行の現場名で連携
-              </button>
-              <button
-                type="button"
-                disabled={isApplyingSiteNameChoice}
-                onClick={() => handleConfirmSiteNameChoice('inventory')}
-                className="px-4 py-2 text-xs font-bold text-white bg-indigo-600 hover:bg-indigo-700 rounded-lg shadow-xs transition cursor-pointer disabled:opacity-50 flex items-center gap-1.5 whitespace-nowrap"
-              >
-                {isApplyingSiteNameChoice && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
-                <span>在庫ツールの現場名で連携</span>
-              </button>
-            </div>
-          </div>
-        </div>
       )}
 
       {/* 在庫ツール初回検出・現場名選択ポップアップ */}

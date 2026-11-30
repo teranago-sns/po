@@ -4,10 +4,10 @@
  * その日の何番目のバージョンかを示すデイリー番号 (#1, #2, ...) を更新してください。
  */
 export const APP_VERSION = {
-  version: '2026.11.30.3',
-  date: '2026-11-30',
-  releaseNumber: 3,
+  version: '2026.12.01.1',
+  date: '2026-12-01',
+  releaseNumber: 1,
   timeZone: 'Asia/Tokyo (JST)',
-  display: 'v2026.11.30 #3 (JST)',
-  description: '在庫データで現場コードを初めて検出した際に連携通知を表示し、現行と在庫ツールで現場名が異なる場合は双方を比較して選択できるポップアップを追加'
+  display: 'v2026.12.01 #1 (JST)',
+  description: '文書管理の新バージョン登録モーダルでファイルのドラッグ＆ドロップ添付に対応'
 } as const;
