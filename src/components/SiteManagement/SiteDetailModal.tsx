@@ -66,33 +66,6 @@ function setStoredLinkedCode(siteId: string, siteCode: string) {
   }
 }
 
-const INVENTORY_LINKED_STORAGE_KEY = 'teranago_site_inventory_linked_codes_v1';
-
-function getStoredLinkedCode(siteId: string): string {
-  try {
-    const raw = localStorage.getItem(INVENTORY_LINKED_STORAGE_KEY);
-    if (!raw) return '';
-    const map = JSON.parse(raw);
-    return typeof map?.[siteId] === 'string' ? map[siteId] : '';
-  } catch {
-    return '';
-  }
-}
-
-function setStoredLinkedCode(siteId: string, siteCode: string) {
-  try {
-    const raw = localStorage.getItem(INVENTORY_LINKED_STORAGE_KEY);
-    const map = raw ? JSON.parse(raw) : {};
-    if (siteCode && siteCode.trim()) {
-      map[siteId] = siteCode.trim().toUpperCase();
-    } else {
-      delete map[siteId];
-    }
-    localStorage.setItem(INVENTORY_LINKED_STORAGE_KEY, JSON.stringify(map));
-  } catch {
-    // ignore storage errors
-  }
-}
 
 /**
  * Windows UNCパス (\volume1\Teraoka-Sekkei\share\02-施工図PDF\現場A\平面図.pdf 等) や Z:\share\02-施工図PDF\現場A\平面図.pdf
