@@ -104,7 +104,8 @@ export type ToggleableMenuKey =
   | 'daily_report'
   | 'inspection_report'
   | 'site_management'
-  | 'assets';
+  | 'assets'
+  | 'qualifications';
 
 export interface MenuVisibilitySettings {
   projects?: boolean;          // プロジェクト（デフォルト: true / ON、マイページ連動）
@@ -112,6 +113,7 @@ export interface MenuVisibilitySettings {
   inspection_report?: boolean; // 点検報告書（デフォルト: true / ON）
   site_management?: boolean;   // 現場管理（デフォルト: true / ON）
   assets?: boolean;            // 資産管理（デフォルト: true / ON）
+  qualifications?: boolean;    // 資格管理（デフォルト: false / OFF）
 }
 
 export interface UserPreferences {
@@ -122,7 +124,7 @@ export interface UserPreferences {
   isUtilityOpen?: boolean; // ユーティリティメニューの開閉状態（記憶用）
   emailNotifications?: EmailNotificationSettings;
   allowedTabs?: string[];
-  menuVisibility?: MenuVisibilitySettings; // 個別メニュー表示ON/OFF設定（デフォルト: すべてON）
+  menuVisibility?: MenuVisibilitySettings; // 個別メニュー表示ON/OFF設定（qualificationsのみ初期値OFF）
   showInspectionScheduler?: boolean; // 点検予定管理メニューの表示（デフォルト: false / OFF）
   showSharedFiles?: boolean;         // 共有ファイルメニューの表示（デフォルト: false / OFF）
   showSafetyConfirmation?: boolean;  // 安否確認発動メニューの表示（デフォルト: false / OFF）
@@ -157,6 +159,7 @@ export interface User {
   position?: string;     // 役職表示名スナップショット（例: 課長補佐）
   avatarUrl: string;
   isAdmin?: boolean;
+  canManageQualifications?: boolean; // 資格管理者権限（全社員の資格台帳・写しの閲覧・編集・マスタ管理）
   role?: 'admin' | 'user';
   email?: string;          // メールアドレス（会社PC）
   mobileEmail?: string;    // 携帯メールアドレス（会社携帯など）

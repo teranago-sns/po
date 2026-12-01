@@ -1,9 +1,9 @@
 import React, { useState } from 'react';
-import { Hash, Home, Bookmark, User, Calendar as CalendarIcon, FileText, MessageSquare, Phone, ClipboardList, Monitor, Shield, HardDrive, Users, ShieldAlert, Wrench, ChevronDown, ChevronRight, FileCheck2, FolderArchive, BookOpen, ExternalLink, CalendarDays, HardHat, Undo2, Camera, Boxes, FolderKanban } from 'lucide-react';
+import { Hash, Home, Bookmark, User, Calendar as CalendarIcon, FileText, MessageSquare, Phone, ClipboardList, Monitor, Shield, HardDrive, Users, ShieldAlert, Wrench, ChevronDown, ChevronRight, FileCheck2, FolderArchive, BookOpen, ExternalLink, CalendarDays, HardHat, Undo2, Camera, Boxes, FolderKanban, Award } from 'lucide-react';
 import { Post, BoardTopic, User as UserType } from '../types';
 import { isToggleableMenuKey, isOptionalMenuVisible } from '../utils/menuVisibility';
 
-export type AppTab = 'timeline' | 'calendar' | 'inspection_scheduler' | 'inspection_report' | 'site_management' | 'assets' | 'projects' | 'workflow' | 'board' | 'chat' | 'memo' | 'documents' | 'daily_report' | 'files' | 'members' | 'mypage' | 'admin' | 'safety_confirmation' | 'photo_reports';
+export type AppTab = 'timeline' | 'calendar' | 'inspection_scheduler' | 'inspection_report' | 'site_management' | 'assets' | 'qualifications' | 'projects' | 'workflow' | 'board' | 'chat' | 'memo' | 'documents' | 'daily_report' | 'files' | 'members' | 'mypage' | 'admin' | 'safety_confirmation' | 'photo_reports';
 
 export interface SidebarUnreadCounts {
   chat?: number;
@@ -14,6 +14,7 @@ export interface SidebarUnreadCounts {
   report?: number;
   safety?: number;
   project?: number;
+  qualifications?: number;
 }
 
 interface SidebarProps {
@@ -289,6 +290,29 @@ export const Sidebar = React.memo(function Sidebar({
               <FolderArchive className="w-4 h-4" />
               <span>文書管理</span>
             </div>
+          </button>
+        )}
+        {isTabAllowed('qualifications') && (
+          <button
+            onClick={() => onChangeTab('qualifications')}
+            className={`w-full flex items-center justify-between px-3 py-2 rounded-lg font-medium transition-colors ${
+              activeTab === 'qualifications'
+                ? 'bg-indigo-50 text-indigo-700 font-bold'
+                : 'text-slate-600 hover:bg-slate-50'
+            }`}
+          >
+            <div className="flex items-center gap-3">
+              <Award className="w-4 h-4 text-emerald-600" />
+              <span>資格管理</span>
+            </div>
+            {Boolean(unreadCounts?.qualifications) && (
+              <span
+                title="有効期限切れ・期限間近の資格件数"
+                className="px-1.5 py-0.5 text-[10px] font-bold text-white bg-amber-500 rounded-full min-w-[18px] text-center shadow-xs"
+              >
+                {(unreadCounts?.qualifications || 0) > 99 ? '99+' : unreadCounts?.qualifications}
+              </span>
+            )}
           </button>
         )}
         {isTabAllowed('daily_report') && (

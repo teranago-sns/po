@@ -37,6 +37,7 @@ const MyPage = lazyWithRetry(() => import('./components/MyPage').then(m => ({ de
 const AdminPanel = lazyWithRetry(() => import('./components/AdminPanel').then(m => ({ default: m.AdminPanel })));
 const FileManager = lazyWithRetry(() => import('./components/FileManager'));
 const DocumentManager = lazyWithRetry(() => import('./components/DocumentManager'));
+const Qualifications = lazyWithRetry(() => import('./components/Qualifications').then(m => ({ default: m.Qualifications })));
 const PhotoReportsTab = lazyWithRetry(() => import('./components/PhotoReportsTab').then(m => ({ default: m.PhotoReportsTab })));
 import { SchedulePollModal } from './components/SchedulePollModal';
 import { PersonalSettingsModal, PersonalSettingsFocusSection } from './components/PersonalSettingsModal';
@@ -134,6 +135,11 @@ const mapUserFromApi = (apiUser: any): User => {
   const officeId = apiUser.officeId || mergedPreferences?.officeId || undefined;
   const divisionId = apiUser.divisionId || mergedPreferences?.divisionId || undefined;
   const positionId = apiUser.positionId || mergedPreferences?.positionId || undefined;
+  const canManageQualifications =
+    apiUser.canManageQualifications === true ||
+    apiUser.canManageQualifications === 1 ||
+    apiUser.can_manage_qualifications === true ||
+    apiUser.can_manage_qualifications === 1;
 
   return {
     ...apiUser,
@@ -149,6 +155,7 @@ const mapUserFromApi = (apiUser: any): User => {
     position,
     role: isAdmin ? 'admin' : 'user',
     isAdmin: isAdmin,
+    canManageQualifications,
     sortOrder: typeof apiUser.sortOrder === 'number' ? apiUser.sortOrder : (apiUser.sortOrder !== undefined && apiUser.sortOrder !== null && apiUser.sortOrder !== '' ? parseInt(apiUser.sortOrder, 10) : undefined),
     preferences: mergedPreferences,
   };
@@ -1133,9 +1140,60 @@ export default function App() {
     // チャットの未読管理は Chat コンポーネント側でアクティブな部屋ごとに個別に既読処理
   }, [activeTab, userState, isAuthenticated, memos, topics, applications, events, reports, notificationSyncTick]);
 
+  // 資格管理の有効期限アラート件数（本人・資格管理者向けの画面内バッジ表示用）
+  const [qualificationAlertCount, setQualificationAlertCount] = useState<number>(0);
+
+  useEffect(() => {
+    if (!isAuthenticated || !userState?.id) {
+      setQualificationAlertCount(0);
+      return;
+    }
+    if (!isOptionalMenuVisible(userState, 'qualifications')) {
+      setQualificationAlertCount(0);
+      return;
+    }
+    let cancelled = false;
+    const fetchExpiringCount = async () => {
+      try {
+        const res = await fetch(`${API_BASE_URL}/qualifications/expiring?days=90`);
+        if (!res.ok) return;
+        const data = await res.json();
+        if (cancelled) return;
+        const total =
+          typeof data?.counts?.total === 'number'
+            ? data.counts.total
+            : Array.isArray(data?.items)
+            ? data.items.length
+            : Array.isArray(data)
+            ? data.length
+            : 0;
+        setQualificationAlertCount(total);
+      } catch {
+        // バックエンド未反映時・通信エラー時は静かにスキップ
+      }
+    };
+    fetchExpiringCount();
+
+    const handleUpdated = (e: Event) => {
+      const custom = e as CustomEvent<{ alertCount?: number }>;
+      if (typeof custom.detail?.alertCount === 'number') {
+        setQualificationAlertCount(custom.detail.alertCount);
+      } else {
+        fetchExpiringCount();
+      }
+    };
+    window.addEventListener('qualifications_updated', handleUpdated);
+    return () => {
+      cancelled = true;
+      window.removeEventListener('qualifications_updated', handleUpdated);
+    };
+  }, [isAuthenticated, userState?.id, userState?.preferences?.menuVisibility?.qualifications]);
+
   // サイドバー用の未読バッジ集計（既読データ同期完了後に確定表示し、現在開いている自動既読対象タブの1フレーム点滅を防止）
   const sidebarUnreadCounts = useMemo(() => {
-    if (!userState || !isUserReadStatusSynced(userState.id)) return {};
+    if (!userState || !isUserReadStatusSynced(userState.id)) {
+      return qualificationAlertCount > 0 ? { qualifications: qualificationAlertCount } : {};
+    }
     const notifs = getUnreadNotifications({
       user: userState,
       memos,
@@ -1157,8 +1215,9 @@ export default function App() {
       report: activeTab === 'daily_report' ? 0 : notifs.filter((n) => n.type === 'report').length,
       safety: notifs.filter((n) => n.type === 'safety').length,
       project: notifs.filter((n) => n.type === 'project').length,
+      qualifications: qualificationAlertCount,
     };
-  }, [userState, activeTab, memos, applications, topics, events, chatRooms, reports, safetyEvents, safetyResponses, projectTasks, notificationSyncTick]);
+  }, [userState, activeTab, memos, applications, topics, events, chatRooms, reports, safetyEvents, safetyResponses, projectTasks, notificationSyncTick, qualificationAlertCount]);
 
   // カレンダー予定の更新処理実行中フラグ（更新処理中のポーリングによる古いデータ上書きを防止）
   const isUpdatingCalendarEventsRef = useRef(false);
@@ -4621,6 +4680,15 @@ export default function App() {
               allUsers={usersList}
               offices={offices}
               divisions={divisions}
+            />
+          )}
+          {activeTab === 'qualifications' && (
+            <Qualifications
+              currentUser={userState}
+              allUsers={usersList}
+              offices={offices}
+              divisions={divisions}
+              onAlertsChanged={setQualificationAlertCount}
             />
           )}
           {activeTab === 'members' && (

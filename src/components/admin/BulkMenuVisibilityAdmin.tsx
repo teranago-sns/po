@@ -19,6 +19,7 @@ import {
   Info,
   Eye,
   EyeOff,
+  Award,
 } from 'lucide-react';
 import {
   User,
@@ -62,6 +63,8 @@ const renderMenuIcon = (key: ToggleableMenuKey, className = 'w-4 h-4 shrink-0') 
       return <HardHat className={`${className} text-amber-600`} />;
     case 'assets':
       return <Boxes className={`${className} text-sky-600`} />;
+    case 'qualifications':
+      return <Award className={`${className} text-emerald-600`} />;
   }
 };
 
@@ -172,6 +175,7 @@ export const BulkMenuVisibilityAdmin: React.FC<BulkMenuVisibilityAdminProps> = (
       inspection_report: { on: 0, off: 0 },
       site_management: { on: 0, off: 0 },
       assets: { on: 0, off: 0 },
+      qualifications: { on: 0, off: 0 },
     };
     for (const u of matchedUsers) {
       const vis = getMenuVisibilitySettings(u);
@@ -423,7 +427,7 @@ export const BulkMenuVisibilityAdmin: React.FC<BulkMenuVisibilityAdminProps> = (
           </div>
         </div>
 
-        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-2.5">
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-6 gap-2.5">
           {TOGGLEABLE_MENUS.map((def) => {
             const isSelected = selectedMenuKeys.includes(def.key);
             const stat = menuStats[def.key];
@@ -461,6 +465,11 @@ export const BulkMenuVisibilityAdmin: React.FC<BulkMenuVisibilityAdminProps> = (
                   {def.mypageSectionId && (
                     <span className="inline-block px-1.5 py-0.5 text-[10px] font-bold text-indigo-700 bg-white border border-indigo-200 rounded whitespace-nowrap">
                       マイページ連動
+                    </span>
+                  )}
+                  {def.defaultVisible === false && (
+                    <span className="inline-block px-1.5 py-0.5 text-[10px] font-bold text-slate-600 bg-slate-100 border border-slate-200 rounded whitespace-nowrap">
+                      初期値OFF
                     </span>
                   )}
                   <div className="flex items-center gap-1.5 text-[11px] font-bold pt-1 border-t border-slate-200/70">

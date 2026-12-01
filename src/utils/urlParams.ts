@@ -72,6 +72,8 @@ export function normalizeTab(tabStr?: string | null): AppTab | undefined {
   if (['assets', 'asset', 'shisan', 'vehicles', 'vehicle', 'pc', '資産', '資産管理', '車両'].includes(lower)) return 'assets';
   if (['projects', 'project', 'tasks', 'task', 'todo', 'todos', 'プロジェクト', 'タスク', 'ボード'].includes(lower)) return 'projects';
   if (['files', 'file', 'nas', 'ファイル'].includes(lower)) return 'files';
+  if (['documents', 'document', 'doc', '文書', '文書管理'].includes(lower)) return 'documents';
+  if (['qualifications', 'qualification', 'shikaku', '資格', '資格管理'].includes(lower)) return 'qualifications';
   if (['mypage', 'my', 'profile', 'personal', 'マイページ', '個人設定'].includes(lower)) return 'mypage';
   if (['safety_confirmation', 'safety', 'anpi', 'anzen', '安否確認', '安否'].includes(lower)) return 'safety_confirmation';
   if (['photo_reports', 'photo_report', 'photoreports', 'photoreport', '写真報告書', '写真報告'].includes(lower)) return 'photo_reports';

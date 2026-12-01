@@ -63,12 +63,13 @@ import {
   Eye,
   EyeOff,
   ListChecks,
-  ClipboardCheck
+  ClipboardCheck,
+  Award
 } from 'lucide-react';
 import { InspectionCheckItemMasterModal } from './inspection/InspectionCheckItemMasterModal';
 import { SelfInspectionConfigPanel } from './AdminPanel/SelfInspectionConfigPanel';
 import { User, OfficeMaster, DivisionMaster, PositionMaster, OfficeType, ApprovalFlowRule, ApprovalStepConfig, ApprovalApproverCandidate, ApplicationType, ApproverType, ItemMaster, WorkflowApplication, ApplicationStatus, UserInvitation, MenuVisibilitySettings, ToggleableMenuKey } from '../types';
-import { TOGGLEABLE_MENUS, DEFAULT_MENU_VISIBILITY, getMenuVisibilitySettings, getToggleableMenuLabel } from '../utils/menuVisibility';
+import { TOGGLEABLE_MENUS, DEFAULT_MENU_VISIBILITY, ALL_MENUS_ON_VISIBILITY, getMenuVisibilitySettings, getToggleableMenuLabel } from '../utils/menuVisibility';
 import { sortUsers, sortUsersByDivision } from '../utils/userSort';
 import {
   resolveOffice,
@@ -487,12 +488,13 @@ export function AdminPanel({
     phoneExtension: '',
     mobilePhone: '',
     isAdmin: false,
+    canManageQualifications: false,
     supervisorId: '',
     mustChangePassword: true, // 新規作成時はデフォルトで初回変更要求ON
     showInspectionScheduler: false, // デフォルト: OFF
     showSharedFiles: false,         // デフォルト: OFF
     showSafetyConfirmation: false,  // デフォルト: OFF
-    menuVisibility: { ...DEFAULT_MENU_VISIBILITY } as Required<MenuVisibilitySettings>, // デフォルト: すべてON
+    menuVisibility: { ...DEFAULT_MENU_VISIBILITY } as Required<MenuVisibilitySettings>, // 資格管理のみ初期値OFF
   });
   const [userFormError, setUserFormError] = useState<string | null>(null);
 
@@ -640,6 +642,7 @@ export function AdminPanel({
       phoneExtension: '',
       mobilePhone: '',
       isAdmin: false,
+      canManageQualifications: false,
       supervisorId: '',
       mustChangePassword: true,
       showInspectionScheduler: false,
@@ -675,6 +678,7 @@ export function AdminPanel({
       phoneExtension: user.phoneExtension || '',
       mobilePhone: user.mobilePhone || user.phone || '',
       isAdmin: !!user.isAdmin,
+      canManageQualifications: Boolean(user.canManageQualifications || (user as any).can_manage_qualifications),
       supervisorId: user.supervisorId || '',
       mustChangePassword: user.mustChangePassword ?? false,
       showInspectionScheduler: user.preferences?.showInspectionScheduler === true,
@@ -742,6 +746,8 @@ export function AdminPanel({
         mobilePhone: (userFormData.mobilePhone || '').trim(),
         phone: (userFormData.mobilePhone || '').trim() || (userFormData.phoneOutside || '').trim() || editingUser.phone,
         isAdmin: userFormData.isAdmin,
+        canManageQualifications: userFormData.canManageQualifications,
+        can_manage_qualifications: userFormData.canManageQualifications,
         role: userFormData.isAdmin ? 'admin' : 'user',
         supervisorId: userFormData.supervisorId || undefined,
         mustChangePassword: userFormData.mustChangePassword,
@@ -759,7 +765,7 @@ export function AdminPanel({
           hideSafetyConfirmation: !userFormData.showSafetyConfirmation,
           menuVisibility: { ...userFormData.menuVisibility },
         } as any,
-      });
+      } as any);
     } else {
       const inputPw = userFormData.password.trim();
       const effectivePassword = inputPw || '••••••••';
@@ -784,6 +790,8 @@ export function AdminPanel({
         mobilePhone: (userFormData.mobilePhone || '').trim(),
         phone: (userFormData.mobilePhone || '').trim() || (userFormData.phoneOutside || '').trim(),
         isAdmin: userFormData.isAdmin,
+        canManageQualifications: userFormData.canManageQualifications,
+        can_manage_qualifications: userFormData.canManageQualifications,
         role: userFormData.isAdmin ? 'admin' : 'user',
         supervisorId: userFormData.supervisorId || undefined,
         mustChangePassword: userFormData.mustChangePassword,
@@ -800,7 +808,7 @@ export function AdminPanel({
           hideSafetyConfirmation: !userFormData.showSafetyConfirmation,
           menuVisibility: { ...userFormData.menuVisibility },
         } as any,
-      });
+      } as any);
     }
 
     setIsUserModalOpen(false);
@@ -2777,6 +2785,12 @@ export function AdminPanel({
                             <span className="px-2 py-0.5 rounded-md text-[10px] font-extrabold bg-indigo-100 text-indigo-700 border border-indigo-200 flex items-center gap-1">
                               <Shield className="w-3 h-3 text-indigo-600" />
                               管理者
+                            </span>
+                          )}
+                          {!user.isAdmin && (user.canManageQualifications || (user as any).can_manage_qualifications) && (
+                            <span className="px-2 py-0.5 rounded-md text-[10px] font-extrabold bg-emerald-100 text-emerald-700 border border-emerald-200 flex items-center gap-1">
+                              <Award className="w-3 h-3 text-emerald-600" />
+                              資格管理者
                             </span>
                           )}
                           <span className="text-slate-300 font-bold">|</span>
@@ -5342,6 +5356,26 @@ END;`}
                 />
               </div>
 
+              {/* Qualification manager toggle */}
+              <div className="flex items-center justify-between pt-2 border-t border-slate-100">
+                <div>
+                  <span className="text-xs font-bold text-emerald-800 flex items-center gap-1.5">
+                    <Award className="w-3.5 h-3.5 text-emerald-600" />
+                    資格管理者権限を付与する
+                  </span>
+                  <span className="text-[10px] text-slate-400 block mt-0.5">
+                    全社員の保有資格台帳・写しの閲覧・登録・編集および資格マスタ管理が可能になります（管理者は常に有効）
+                  </span>
+                </div>
+                <input
+                  type="checkbox"
+                  checked={userFormData.isAdmin || userFormData.canManageQualifications}
+                  disabled={userFormData.isAdmin}
+                  onChange={(e) => setUserFormData({ ...userFormData, canManageQualifications: e.target.checked })}
+                  className="w-4 h-4 text-emerald-600 rounded focus:ring-emerald-500 cursor-pointer disabled:opacity-50"
+                />
+              </div>
+
               {/* Menu & Page Permissions */}
               <div className="pt-3 border-t border-slate-100 space-y-2.5">
                 <div className="flex items-center justify-between">
@@ -5411,14 +5445,14 @@ END;`}
                     主要メニューの表示 ON / OFF
                   </label>
                   <div className="flex items-center gap-2">
-                    <span className="text-[10px] text-slate-400 font-medium">※デフォルトはON（表示）</span>
+                    <span className="text-[10px] text-slate-400 font-medium">※資格管理のみ初期値OFF</span>
                     {TOGGLEABLE_MENUS.some((m) => !userFormData.menuVisibility[m.key]) && (
                       <button
                         type="button"
                         onClick={() =>
                           setUserFormData({
                             ...userFormData,
-                            menuVisibility: { ...DEFAULT_MENU_VISIBILITY },
+                            menuVisibility: { ...ALL_MENUS_ON_VISIBILITY },
                           })
                         }
                         className="px-2 py-0.5 text-[10px] font-bold text-indigo-700 bg-indigo-50 hover:bg-indigo-100 border border-indigo-200 rounded transition-colors cursor-pointer whitespace-nowrap"
@@ -5434,7 +5468,7 @@ END;`}
                       division: userFormData.division,
                       department: [userFormData.office, userFormData.division, userFormData.position].filter(Boolean).join(' '),
                     });
-                    const checked = userFormData.menuVisibility[def.key as ToggleableMenuKey] !== false;
+                    const checked = Boolean(userFormData.menuVisibility[def.key as ToggleableMenuKey]);
                     return (
                       <label
                         key={def.key}
@@ -5448,6 +5482,11 @@ END;`}
                             {def.mypageSectionId && (
                               <span className="px-1.5 py-0.5 text-[10px] font-bold text-indigo-700 bg-indigo-50 border border-indigo-200 rounded whitespace-nowrap">
                                 マイページ連動
+                              </span>
+                            )}
+                            {def.defaultVisible === false && (
+                              <span className="px-1.5 py-0.5 text-[10px] font-bold text-slate-600 bg-slate-200/70 border border-slate-300/80 rounded whitespace-nowrap">
+                                初期値OFF
                               </span>
                             )}
                           </div>

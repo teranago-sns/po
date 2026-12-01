@@ -7,6 +7,7 @@ export interface ToggleableMenuDefinition {
   description: string;
   mypageSectionId?: 'projects' | 'reports';
   mypageCardLabel?: string;
+  defaultVisible?: boolean;
 }
 
 export const TOGGLEABLE_MENUS: readonly ToggleableMenuDefinition[] = [
@@ -16,6 +17,7 @@ export const TOGGLEABLE_MENUS: readonly ToggleableMenuDefinition[] = [
     description: 'プロジェクトボード・タスク管理メニューおよびマイページカードの表示',
     mypageSectionId: 'projects',
     mypageCardLabel: 'マイタスク・プロジェクト',
+    defaultVisible: true,
   },
   {
     key: 'daily_report',
@@ -24,21 +26,31 @@ export const TOGGLEABLE_MENUS: readonly ToggleableMenuDefinition[] = [
     description: '週報（保守部門は保守日報）メニューおよびマイページカードの表示',
     mypageSectionId: 'reports',
     mypageCardLabel: '日報・週報',
+    defaultVisible: true,
   },
   {
     key: 'inspection_report',
     label: '点検報告書',
     description: '点検報告書の作成・一覧・閲覧メニューの表示',
+    defaultVisible: true,
   },
   {
     key: 'site_management',
     label: '現場管理',
     description: '現場スケジュール・工程・作業員管理メニューの表示',
+    defaultVisible: true,
   },
   {
     key: 'assets',
     label: '資産管理',
     description: '社有車・機器・備品などの資産管理メニューの表示',
+    defaultVisible: true,
+  },
+  {
+    key: 'qualifications',
+    label: '資格管理',
+    description: '保有資格台帳・資格証の写し・有効期限アラートメニューの表示（初期値OFF）',
+    defaultVisible: false,
   },
 ] as const;
 
@@ -50,6 +62,16 @@ export const DEFAULT_MENU_VISIBILITY: Required<MenuVisibilitySettings> = {
   inspection_report: true,
   site_management: true,
   assets: true,
+  qualifications: false,
+};
+
+export const ALL_MENUS_ON_VISIBILITY: Required<MenuVisibilitySettings> = {
+  projects: true,
+  daily_report: true,
+  inspection_report: true,
+  site_management: true,
+  assets: true,
+  qualifications: true,
 };
 
 export const isToggleableMenuKey = (tabId: string): tabId is ToggleableMenuKey => {
@@ -66,6 +88,7 @@ export const getMenuVisibilitySettings = (
     inspection_report: raw?.inspection_report !== false,
     site_management: raw?.site_management !== false,
     assets: raw?.assets !== false,
+    qualifications: raw?.qualifications === true,
   };
 };
 
@@ -73,7 +96,9 @@ export const isOptionalMenuVisible = (
   user: Pick<User, 'preferences'> | undefined | null,
   menuKey: ToggleableMenuKey
 ): boolean => {
-  return user?.preferences?.menuVisibility?.[menuKey] !== false;
+  const rawVal = user?.preferences?.menuVisibility?.[menuKey];
+  if (typeof rawVal === 'boolean') return rawVal;
+  return DEFAULT_MENU_VISIBILITY[menuKey];
 };
 
 export const isMyPageSectionVisibleByMenu = (

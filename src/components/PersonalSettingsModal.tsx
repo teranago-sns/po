@@ -62,6 +62,7 @@ import {
   FileCheck2,
   HardHat,
   Boxes,
+  Award,
 } from 'lucide-react';
 import {
   FONT_SIZE_OPTIONS,
@@ -73,7 +74,7 @@ import {
 } from '../utils/theme';
 import {
   TOGGLEABLE_MENUS,
-  DEFAULT_MENU_VISIBILITY,
+  ALL_MENUS_ON_VISIBILITY,
   getMenuVisibilitySettings,
   getHiddenMyPageSectionIdsByMenu,
   getToggleableMenuLabel,
@@ -1321,6 +1322,8 @@ export function PersonalSettingsModal({
                       return <HardHat className="w-4 h-4 text-amber-600 shrink-0" />;
                     case 'assets':
                       return <Boxes className="w-4 h-4 text-sky-600 shrink-0" />;
+                    case 'qualifications':
+                      return <Award className="w-4 h-4 text-emerald-600 shrink-0" />;
                   }
                 };
                 const handleToggleMenuVisibility = (key: ToggleableMenuKey) => {
@@ -1341,7 +1344,7 @@ export function PersonalSettingsModal({
                     ...settingsForm,
                     preferences: {
                       ...(settingsForm.preferences || {}),
-                      menuVisibility: { ...DEFAULT_MENU_VISIBILITY },
+                      menuVisibility: { ...ALL_MENUS_ON_VISIBILITY },
                     },
                   });
                 };
@@ -1372,7 +1375,7 @@ export function PersonalSettingsModal({
                               </span>
                             </div>
                             <p className="text-[11px] text-slate-500 truncate mt-0.5">
-                              プロジェクト・週報・点検報告書・現場管理・資産管理の表示切替（マイページ連動）
+                              プロジェクト・週報・点検報告書・現場管理・資産管理・資格管理の表示切替
                             </p>
                           </div>
                         </div>
