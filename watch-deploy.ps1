@@ -46,6 +46,11 @@ $ProtectedItems = @(
 # コミット・プッシュを禁止する機密・ローカルデータ系パス（.env.example や src/data/ 等のソースコードは許可）
 $ForbiddenStagePattern = '(^|/)\.env($|\.(?!example$).*)|^(uploads|data)/'
 
+# 本リポジトリ (teranago-sns/po) 対象判定用の package.json 条件（全条件一致の ZIP のみ反映）
+$ExpectedPackageName = 'po'
+$ExpectedPackageHomepage = 'https://teranago-sns.github.io/po/'
+$ExpectedRepositoryUrl = 'https://github.com/teranago-sns/po.git'
+
 # =========================
 # ユーティリティ関数
 # =========================
@@ -175,6 +180,77 @@ function Resolve-AppSourceRoot {
     return $null
 }
 
+function Normalize-RepoUrl {
+    param([string]$Url)
+    if ([string]::IsNullOrWhiteSpace($Url)) { return '' }
+    $normalized = $Url.Trim()
+    $normalized = $normalized -replace '^git\+', ''
+    $normalized = $normalized.TrimEnd('/')
+    $normalized = $normalized -replace '\.git$', ''
+    return $normalized.ToLowerInvariant()
+}
+
+function Normalize-WebUrl {
+    param([string]$Url)
+    if ([string]::IsNullOrWhiteSpace($Url)) { return '' }
+    return $Url.Trim().TrimEnd('/').ToLowerInvariant()
+}
+
+function Test-TargetPackageJson {
+    param(
+        [Parameter(Mandatory = $true)][string]$SourceRoot
+    )
+
+    $pkgPath = Join-Path $SourceRoot 'package.json'
+    if (-not (Test-Path -LiteralPath $pkgPath -PathType Leaf)) {
+        return [PSCustomObject]@{ IsMatch = $false; Reason = 'package.json が見つかりません' }
+    }
+
+    try {
+        $rawJson = Get-Content -LiteralPath $pkgPath -Raw -Encoding UTF8
+        $pkg = $rawJson | ConvertFrom-Json
+    } catch {
+        return [PSCustomObject]@{ IsMatch = $false; Reason = "package.json のJSON解析に失敗しました: $($_.Exception.Message)" }
+    }
+
+    if ($null -eq $pkg) {
+        return [PSCustomObject]@{ IsMatch = $false; Reason = 'package.json の内容が空です' }
+    }
+
+    $pkgName = if ($pkg.PSObject.Properties['name'] -and $null -ne $pkg.name) { [string]$pkg.name } else { '' }
+    $pkgHomepage = if ($pkg.PSObject.Properties['homepage'] -and $null -ne $pkg.homepage) { [string]$pkg.homepage } else { '' }
+
+    $pkgRepoUrl = ''
+    if ($pkg.PSObject.Properties['repository'] -and $null -ne $pkg.repository) {
+        if ($pkg.repository -is [string]) {
+            $pkgRepoUrl = $pkg.repository
+        } elseif ($pkg.repository.PSObject.Properties['url'] -and $null -ne $pkg.repository.url) {
+            $pkgRepoUrl = [string]$pkg.repository.url
+        }
+    }
+
+    $nameOk = ($pkgName.Trim() -ceq $ExpectedPackageName)
+    $homepageOk = ((Normalize-WebUrl $pkgHomepage) -eq (Normalize-WebUrl $ExpectedPackageHomepage))
+    $repoOk = ((Normalize-RepoUrl $pkgRepoUrl) -eq (Normalize-RepoUrl $ExpectedRepositoryUrl))
+
+    if ($nameOk -and $homepageOk -and $repoOk) {
+        return [PSCustomObject]@{
+            IsMatch = $true
+            Reason  = "name='$pkgName', repository='$pkgRepoUrl'"
+        }
+    }
+
+    $mismatches = @()
+    if (-not $nameOk) { $mismatches += "name='$pkgName' (期待値: '$ExpectedPackageName')" }
+    if (-not $homepageOk) { $mismatches += "homepage='$pkgHomepage' (期待値: '$ExpectedPackageHomepage')" }
+    if (-not $repoOk) { $mismatches += "repository.url='$pkgRepoUrl' (期待値: '$ExpectedRepositoryUrl')" }
+
+    return [PSCustomObject]@{
+        IsMatch = $false
+        Reason  = ($mismatches -join ', ')
+    }
+}
+
 function Get-AppVersionSummary {
     param(
         [Parameter(Mandatory = $true)][string]$RepoPath
@@ -287,7 +363,14 @@ function Invoke-DeployFromZip {
             return
         }
 
-        Write-Log "本番アプリZIPと判定しました。既存ファイルのクリーンアップと展開を開始します..." -Color Cyan
+        # package.json の内容が本リポジトリ (teranago-sns/po) と一致するか厳密判定
+        $pkgCheck = Test-TargetPackageJson -SourceRoot $sourceRoot
+        if (-not $pkgCheck.IsMatch) {
+            Write-Log "別アプリまたは対象外 package.json のためスキップします ($($pkgCheck.Reason)): $zipName" -Color Yellow
+            return
+        }
+
+        Write-Log "対象リポジトリ (po) の本番アプリZIPと判定しました ($($pkgCheck.Reason))。既存ファイルのクリーンアップと展開を開始します..." -Color Cyan
 
         # 保護対象以外をすべて削除
         $existingItems = @(Get-ChildItem -LiteralPath $RepoRoot -Force)
@@ -422,6 +505,7 @@ Write-Host '  TERANAGO SNS 自動デプロイ監視ツール (watch-deploy.ps1)'
 Write-Host '============================================================' -ForegroundColor Cyan
 Write-Log "監視対象フォルダ : $DownloadsDir" -Color White
 Write-Log "反映先リポジトリ : $RepoRoot" -Color White
+Write-Log "対象 package.json: name=$ExpectedPackageName | repo=$ExpectedRepositoryUrl" -Color White
 Write-Log "使用 Git コマンド : $GitExe" -Color White
 Write-Log "保護対象         : $($ProtectedItems -join ', ')" -Color DarkGray
 Write-Log "監視を開始しました（終了するには Ctrl+C を押してください）..." -Color Green
