@@ -1,36 +1,29 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
-  AlertTriangle,
-  Building,
   Calendar,
-  CheckCircle2,
   ChevronDown,
   ChevronRight,
   ChevronsDown,
   ChevronsUp,
   Clock,
-  Database,
   Download,
-  Edit3,
   ExternalLink,
   Eye,
   FileText,
   Image as ImageIcon,
   Layers,
-  Loader2,
   MessageSquare,
   Paperclip,
-  Save,
   Send,
   Trash2,
 } from 'lucide-react';
-import { Site, SiteAttachment, SiteComment, SiteStatus } from '../../types/site';
+import { Site, SiteAttachment, SiteComment } from '../../types/site';
 import { AttachmentFile, CalendarEvent, User } from '../../types';
 import { API_BASE_URL, appendAuthTokenToUrl } from '../../config/api';
 import { resolveFileUrl } from '../../utils/fileUpload';
 import { getAvatarUrl, handleAvatarError } from '../../utils/avatar';
 import { triggerOpenUserModal } from '../../utils/userModal';
-import { SITE_CODE_PATTERN } from '../../utils/siteUtils';
+import { SiteBasicInfoSection, SiteCodeAutoCheckState } from './SiteBasicInfoSection';
 
 interface SiteDashboardTabProps {
   currentSite: Site;
@@ -46,13 +39,7 @@ interface SiteDashboardTabProps {
   isSaving: boolean;
   isInventorySynced?: boolean;
   isSyncingInventory?: boolean;
-  siteCodeAutoCheck?: {
-    status: 'idle' | 'checking' | 'found' | 'not_found';
-    code: string;
-    matchedSiteName?: string;
-    mainPartsCount?: number;
-    subPartsCount?: number;
-  };
+  siteCodeAutoCheck?: SiteCodeAutoCheckState;
   onStartEditInfo: () => void;
   onSaveInfo: () => void;
   onCancelEditInfo: () => void;
@@ -62,7 +49,7 @@ interface SiteDashboardTabProps {
   isSubmittingComment: boolean;
   onAddComment: (e: React.FormEvent) => void;
   // ナビゲーション・アクション
-  onSwitchTab: (tab: 'parts' | 'timeline' | 'schedule' | 'info' | 'export', options?: { openInventoryLinker?: boolean }) => void;
+  onSwitchTab: (tab: 'parts' | 'timeline' | 'schedule' | 'input' | 'info' | 'export', options?: { openInventoryLinker?: boolean }) => void;
   onOpenPreview: (file: AttachmentFile) => void;
   onOpenCalendarEvent: (eventId: string, date?: string, targetUser?: User) => void;
   onDeleteSite: () => void;
@@ -116,20 +103,6 @@ function formatFileSize(size?: number | string): string {
   }
   return size || '';
 }
-
-const SITE_STATUS_LABEL: Record<SiteStatus, string> = {
-  not_started: '未着手',
-  in_progress: '施工進行中',
-  completed: '全施工完了',
-  on_hold: '保留',
-};
-
-const SITE_STATUS_COLOR: Record<SiteStatus, string> = {
-  not_started: 'text-slate-600',
-  in_progress: 'text-indigo-700',
-  completed: 'text-emerald-700',
-  on_hold: 'text-rose-700',
-};
 
 export const SiteDashboardTab: React.FC<SiteDashboardTabProps> = ({
   currentSite,
@@ -491,428 +464,27 @@ export const SiteDashboardTab: React.FC<SiteDashboardTabProps> = ({
         </div>
       </div>
 
-      {/* SECTION 1: 現場詳細情報 */}
-      <div
-        ref={sectionRefs.details}
-        className="bg-white rounded-xl border border-slate-200 overflow-hidden"
-      >
-        <div className="px-4 py-3 bg-slate-50/70 border-b border-slate-200/80 flex flex-wrap items-center justify-between gap-2">
-          <button
-            type="button"
-            onClick={() => toggleSection('details')}
-            className="flex items-center gap-2 text-left min-w-0 flex-1 cursor-pointer group"
-            aria-expanded={openSections.details}
-          >
-            <ChevronDown
-              className={`w-4 h-4 text-slate-400 group-hover:text-indigo-600 transition-transform duration-150 shrink-0 ${
-                openSections.details ? 'rotate-0' : '-rotate-90'
-              }`}
-            />
-            <Building className="w-4 h-4 text-indigo-600 shrink-0" />
-            <span className="font-bold text-sm text-slate-900 whitespace-nowrap">現場詳細情報</span>
-            {!openSections.details && (
-              <span className="text-xs text-slate-500 truncate ml-1">
-                {[
-                  currentSite.siteCode ? `コード ${currentSite.siteCode}` : 'コード未連携',
-                  currentSite.customerName || '元請未設定',
-                  `EG ${currentSite.egCount}台`,
-                  SITE_STATUS_LABEL[currentSite.status],
-                ].join(' · ')}
-              </span>
-            )}
-          </button>
-
-          <div className="flex items-center gap-2 shrink-0">
-            {!isEditingInfo ? (
-              <button
-                type="button"
-                onClick={() => {
-                  setOpenSections((prev) => ({ ...prev, details: true }));
-                  onStartEditInfo();
-                }}
-                className="px-2.5 py-1 bg-white hover:bg-indigo-50 text-indigo-700 border border-indigo-200 rounded-lg text-xs font-bold flex items-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap"
-              >
-                <Edit3 className="w-3.5 h-3.5" />
-                <span>編集</span>
-              </button>
-            ) : (
-              <>
-                <button
-                  type="button"
-                  onClick={onSaveInfo}
-                  disabled={isSaving}
-                  className="px-3 py-1 bg-indigo-600 hover:bg-indigo-700 text-white rounded-lg text-xs font-bold flex items-center gap-1 transition-colors cursor-pointer disabled:opacity-50 whitespace-nowrap"
-                >
-                  <Save className="w-3.5 h-3.5" />
-                  <span>保存</span>
-                </button>
-                <button
-                  type="button"
-                  onClick={onCancelEditInfo}
-                  disabled={isSaving}
-                  className="px-2.5 py-1 bg-slate-200 hover:bg-slate-300 text-slate-700 rounded-lg text-xs font-bold transition-colors cursor-pointer whitespace-nowrap"
-                >
-                  キャンセル
-                </button>
-              </>
-            )}
-          </div>
-        </div>
-
-        {openSections.details && (
-          <div className="p-4">
-            {!isEditingInfo ? (
-              <div className="space-y-4 text-xs">
-                <dl className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-x-6 gap-y-3.5">
-                  <div>
-                    <dt className="text-[11px] font-semibold text-slate-500">現場コード</dt>
-                    <dd className="mt-0.5 flex flex-wrap items-center gap-2">
-                      {currentSite.siteCode ? (
-                        <>
-                          <a
-                            href={`https://sql.teranago.synology.me/genba?code=${encodeURIComponent(currentSite.siteCode.trim())}`}
-                            target="_blank"
-                            rel="noopener noreferrer"
-                            className="inline-flex items-center gap-1 font-mono font-bold text-indigo-700 hover:text-indigo-900 hover:underline"
-                            title={`現場コード「${currentSite.siteCode}」の外部データを新規ウインドウで開く`}
-                          >
-                            <span>{currentSite.siteCode}</span>
-                            <ExternalLink className="w-3 h-3 text-indigo-500" />
-                          </a>
-                          {isSyncingInventory ? (
-                            <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-indigo-50 border border-indigo-200 text-indigo-700 text-[10px] font-bold whitespace-nowrap">
-                              <Loader2 className="w-2.5 h-2.5 animate-spin" />
-                              <span>在庫照合中</span>
-                            </span>
-                          ) : isInventorySynced ? (
-                            <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-emerald-50 border border-emerald-200 text-emerald-700 text-[10px] font-bold whitespace-nowrap">
-                              <CheckCircle2 className="w-2.5 h-2.5" />
-                              <span>在庫連携済</span>
-                            </span>
-                          ) : (
-                            <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-amber-50 border border-amber-200 text-amber-700 text-[10px] font-bold whitespace-nowrap">
-                              <Database className="w-2.5 h-2.5" />
-                              <span>在庫未同期</span>
-                            </span>
-                          )}
-                        </>
-                      ) : (
-                        <span className="text-slate-400">未連携</span>
-                      )}
-                      <button
-                        type="button"
-                        onClick={() => onSwitchTab('parts', { openInventoryLinker: !currentSite.siteCode })}
-                        className="text-[11px] font-semibold text-indigo-600 hover:text-indigo-800 hover:underline cursor-pointer whitespace-nowrap"
-                      >
-                        {currentSite.siteCode ? '主要部品タブで同期' : '主要部品タブで連携 →'}
-                      </button>
-                    </dd>
-                  </div>
-
-                  <div>
-                    <dt className="text-[11px] font-semibold text-slate-500">現場名</dt>
-                    <dd className="mt-0.5 font-bold text-slate-900">{currentSite.siteName}</dd>
-                  </div>
-
-                  <div>
-                    <dt className="text-[11px] font-semibold text-slate-500">元請 / 取引先</dt>
-                    <dd className="mt-0.5 text-slate-800">{currentSite.customerName || '未設定'}</dd>
-                  </div>
-
-                  <div>
-                    <dt className="text-[11px] font-semibold text-slate-500">図面番号</dt>
-                    <dd className="mt-0.5 font-mono text-slate-800">{currentSite.orderNo || '未設定'}</dd>
-                  </div>
-
-                  <div>
-                    <dt className="text-[11px] font-semibold text-slate-500">EG台数</dt>
-                    <dd className="mt-0.5 font-bold font-mono tabular-nums text-indigo-700">
-                      {currentSite.egCount} 台
-                    </dd>
-                  </div>
-
-                  <div>
-                    <dt className="text-[11px] font-semibold text-slate-500">入力担当者</dt>
-                    <dd className="mt-0.5">
-                      {currentSite.primaryWorkerName || currentSite.primaryWorkerId ? (
-                        <button
-                          type="button"
-                          onClick={() =>
-                            triggerOpenUserModal(currentSite.primaryWorkerId || currentSite.primaryWorkerName)
-                          }
-                          className="font-bold text-slate-800 hover:text-indigo-600 hover:underline transition-colors cursor-pointer"
-                          title="入力担当者の社員詳細を表示"
-                        >
-                          {currentSite.primaryWorkerName}
-                        </button>
-                      ) : (
-                        <span className="text-slate-400">未設定</span>
-                      )}
-                    </dd>
-                  </div>
-
-                  <div>
-                    <dt className="text-[11px] font-semibold text-slate-500">工期（着工〜完工）</dt>
-                    <dd className="mt-0.5 font-mono tabular-nums text-slate-800">
-                      {currentSite.startDate || '未定'} 〜 {currentSite.endDate || '未定'}
-                    </dd>
-                  </div>
-
-                  <div>
-                    <dt className="text-[11px] font-semibold text-slate-500">主な施工日</dt>
-                    <dd className="mt-0.5 font-mono tabular-nums text-slate-800">
-                      {currentSite.constructionDate || '未定'}
-                    </dd>
-                  </div>
-
-                  <div>
-                    <dt className="text-[11px] font-semibold text-slate-500">全体進捗</dt>
-                    <dd className={`mt-0.5 font-bold ${SITE_STATUS_COLOR[currentSite.status]}`}>
-                      {SITE_STATUS_LABEL[currentSite.status]}
-                    </dd>
-                  </div>
-
-                  <div className="sm:col-span-2 lg:col-span-3">
-                    <dt className="text-[11px] font-semibold text-slate-500">施工場所 / 住所</dt>
-                    <dd className="mt-0.5 text-slate-800">{currentSite.address || '未設定'}</dd>
-                  </div>
-                </dl>
-
-                {currentSite.notes && (
-                  <div className="pt-3 border-t border-slate-100">
-                    <div className="text-[11px] font-semibold text-slate-500 mb-1">備考 / 特記事項</div>
-                    <p className="text-slate-700 whitespace-pre-wrap leading-relaxed bg-slate-50/70 p-3 rounded-lg border border-slate-100">
-                      {currentSite.notes}
-                    </p>
-                  </div>
-                )}
-              </div>
-            ) : (
-              <div className="space-y-3 text-xs">
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                  <div>
-                    <div className="flex items-center justify-between mb-1">
-                      <label className="block text-[11px] font-bold text-slate-700">現場コード</label>
-                      {(infoForm.siteCode || currentSite.siteCode) && (
-                        <a
-                          href={`https://sql.teranago.synology.me/genba?code=${encodeURIComponent(
-                            (infoForm.siteCode || currentSite.siteCode || '').trim()
-                          )}`}
-                          target="_blank"
-                          rel="noopener noreferrer"
-                          className="inline-flex items-center gap-0.5 text-[10px] font-bold text-indigo-600 hover:text-indigo-800 hover:underline"
-                        >
-                          <span>外部確認</span>
-                          <ExternalLink className="w-2.5 h-2.5" />
-                        </a>
-                      )}
-                    </div>
-                    {(() => {
-                      const trimmedCode = (infoForm.siteCode || '').trim();
-                      const isSiteCodeInvalid = trimmedCode.length > 0 && !SITE_CODE_PATTERN.test(trimmedCode);
-                      return (
-                        <>
-                          <input
-                            type="text"
-                            value={infoForm.siteCode || ''}
-                            onChange={(e) => setInfoForm((prev) => ({ ...prev, siteCode: e.target.value }))}
-                            placeholder="例: NHQ136A（未連携時は空欄可）"
-                            aria-invalid={isSiteCodeInvalid}
-                            className={`w-full px-2.5 py-1.5 rounded-lg text-xs font-mono font-bold focus:outline-none focus:ring-1 transition-colors ${
-                              isSiteCodeInvalid
-                                ? 'bg-rose-50/50 border border-rose-400 text-rose-900 focus:ring-rose-500'
-                                : 'bg-white border border-slate-300 text-indigo-900 focus:ring-indigo-500'
-                            }`}
-                          />
-                          {isSiteCodeInvalid && (
-                            <div
-                              role="alert"
-                              className="mt-1.5 px-2.5 py-1.5 rounded-lg bg-rose-50 border border-rose-200 text-rose-700 text-[11px] leading-snug flex items-start gap-1.5"
-                            >
-                              <AlertTriangle className="w-3.5 h-3.5 text-rose-600 shrink-0 mt-0.5" />
-                              <span>
-                                現場コードの形式が正しくありません。「アルファベット3文字＋数字3文字＋アルファベット1文字」（例: NHQ136A）で入力してください。
-                              </span>
-                            </div>
-                          )}
-                          {!isSiteCodeInvalid && siteCodeAutoCheck && siteCodeAutoCheck.status === 'checking' && (
-                            <div className="mt-1.5 px-2.5 py-1.5 rounded-lg bg-indigo-50/70 border border-indigo-200 text-indigo-700 text-[11px] leading-snug flex items-center gap-1.5">
-                              <Loader2 className="w-3.5 h-3.5 animate-spin shrink-0" />
-                              <span>在庫データに同じ現場コード「{siteCodeAutoCheck.code}」があるか確認中...</span>
-                            </div>
-                          )}
-                          {!isSiteCodeInvalid && siteCodeAutoCheck && siteCodeAutoCheck.status === 'found' && (
-                            <div className="mt-1.5 px-2.5 py-1.5 rounded-lg bg-emerald-50 border border-emerald-200 text-emerald-800 text-[11px] leading-snug flex items-start gap-1.5">
-                              <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600 shrink-0 mt-0.5" />
-                              <span>
-                                在庫データに同じ現場コード「<span className="font-mono font-bold">{siteCodeAutoCheck.code}</span>」
-                                {siteCodeAutoCheck.matchedSiteName ? `（${siteCodeAutoCheck.matchedSiteName}）` : ''}
-                                を検出しました（主要部品 {siteCodeAutoCheck.mainPartsCount ?? 0}台 / 付属部品 {siteCodeAutoCheck.subPartsCount ?? 0}件）。「保存」すると自動で連携します。
-                                {siteCodeAutoCheck.matchedSiteName &&
-                                  (infoForm.siteName || currentSite.siteName || '').trim() &&
-                                  siteCodeAutoCheck.matchedSiteName.trim() !== (infoForm.siteName || currentSite.siteName || '').trim() && (
-                                    <span className="block mt-0.5 font-bold text-amber-800">
-                                      ※現行の現場名と異なるため、保存時にどちらの現場名を使用するか選択できます。
-                                    </span>
-                                  )}
-                              </span>
-                            </div>
-                          )}
-                          {!isSiteCodeInvalid && siteCodeAutoCheck && siteCodeAutoCheck.status === 'not_found' && (
-                            <div className="mt-1.5 px-2.5 py-1.5 rounded-lg bg-slate-50 border border-slate-200 text-slate-600 text-[11px] leading-snug flex items-start gap-1.5">
-                              <Database className="w-3.5 h-3.5 text-slate-400 shrink-0 mt-0.5" />
-                              <span>
-                                在庫データに一致する現場コード「<span className="font-mono font-bold">{siteCodeAutoCheck.code}</span>」は見つかりませんでした（現場コードのみ保存できます）。
-                              </span>
-                            </div>
-                          )}
-                        </>
-                      );
-                    })()}
-                  </div>
-                  <div>
-                    <label className="block text-[11px] font-bold text-slate-700 mb-1">現場名</label>
-                    <input
-                      type="text"
-                      value={infoForm.siteName || ''}
-                      onChange={(e) => setInfoForm((prev) => ({ ...prev, siteName: e.target.value }))}
-                      className="w-full px-2.5 py-1.5 bg-white border border-slate-300 rounded-lg text-xs font-bold text-slate-900 focus:ring-1 focus:ring-indigo-500"
-                    />
-                  </div>
-                </div>
-
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                  <div>
-                    <label className="block text-[11px] font-bold text-slate-700 mb-1">元請 / 取引先</label>
-                    <input
-                      type="text"
-                      value={infoForm.customerName || ''}
-                      onChange={(e) => setInfoForm((prev) => ({ ...prev, customerName: e.target.value }))}
-                      placeholder="例: 株式会社〇〇建設"
-                      className="w-full px-2.5 py-1.5 bg-white border border-slate-300 rounded-lg text-xs text-slate-800 focus:ring-1 focus:ring-indigo-500"
-                    />
-                  </div>
-                  <div>
-                    <label className="block text-[11px] font-bold text-slate-700 mb-1">図面番号</label>
-                    <input
-                      type="text"
-                      value={infoForm.orderNo || ''}
-                      onChange={(e) => setInfoForm((prev) => ({ ...prev, orderNo: e.target.value }))}
-                      placeholder="例: DRW-2026-001"
-                      className="w-full px-2.5 py-1.5 bg-white border border-slate-300 rounded-lg text-xs font-mono text-slate-800 focus:ring-1 focus:ring-indigo-500"
-                    />
-                  </div>
-                </div>
-
-                <div>
-                  <label className="block text-[11px] font-bold text-slate-700 mb-1">施工場所 / 住所</label>
-                  <input
-                    type="text"
-                    value={infoForm.address || ''}
-                    onChange={(e) => setInfoForm((prev) => ({ ...prev, address: e.target.value }))}
-                    placeholder="例: 東京都千代田区〇〇 1-2-3"
-                    className="w-full px-2.5 py-1.5 bg-white border border-slate-300 rounded-lg text-xs text-slate-800 focus:ring-1 focus:ring-indigo-500"
-                  />
-                </div>
-
-                <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-                  <div>
-                    <label className="block text-[11px] font-bold text-slate-700 mb-1">EG台数</label>
-                    <input
-                      type="number"
-                      min={1}
-                      value={infoForm.egCount ?? 1}
-                      onChange={(e) =>
-                        setInfoForm((prev) => ({
-                          ...prev,
-                          egCount: Math.max(1, parseInt(e.target.value, 10) || 1),
-                        }))
-                      }
-                      className="w-full px-2.5 py-1.5 bg-white border border-slate-300 rounded-lg text-xs font-bold text-slate-800 focus:ring-1 focus:ring-indigo-500"
-                    />
-                  </div>
-                  <div>
-                    <label className="block text-[11px] font-bold text-slate-700 mb-1">着工日</label>
-                    <input
-                      type="date"
-                      value={infoForm.startDate || ''}
-                      onChange={(e) => setInfoForm((prev) => ({ ...prev, startDate: e.target.value }))}
-                      className="w-full px-2.5 py-1.5 bg-white border border-slate-300 rounded-lg text-xs text-slate-800 focus:ring-1 focus:ring-indigo-500"
-                    />
-                  </div>
-                  <div>
-                    <label className="block text-[11px] font-bold text-slate-700 mb-1">完工日</label>
-                    <input
-                      type="date"
-                      value={infoForm.endDate || ''}
-                      onChange={(e) => setInfoForm((prev) => ({ ...prev, endDate: e.target.value }))}
-                      className="w-full px-2.5 py-1.5 bg-white border border-slate-300 rounded-lg text-xs text-slate-800 focus:ring-1 focus:ring-indigo-500"
-                    />
-                  </div>
-                </div>
-
-                <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-                  <div>
-                    <label className="block text-[11px] font-bold text-slate-700 mb-1">主な施工日</label>
-                    <input
-                      type="date"
-                      value={infoForm.constructionDate || ''}
-                      onChange={(e) => setInfoForm((prev) => ({ ...prev, constructionDate: e.target.value }))}
-                      className="w-full px-2.5 py-1.5 bg-white border border-slate-300 rounded-lg text-xs text-slate-800 focus:ring-1 focus:ring-indigo-500"
-                    />
-                  </div>
-                  <div>
-                    <label className="block text-[11px] font-bold text-slate-700 mb-1">入力担当者</label>
-                    <select
-                      value={infoForm.primaryWorkerId || ''}
-                      onChange={(e) => {
-                        const u = allUsers.find((x) => x.id === e.target.value);
-                        setInfoForm((prev) => ({
-                          ...prev,
-                          primaryWorkerId: e.target.value,
-                          primaryWorkerName: u?.name || '',
-                        }));
-                      }}
-                      className="w-full px-2.5 py-1.5 bg-white border border-slate-300 rounded-lg text-xs text-slate-800 focus:ring-1 focus:ring-indigo-500"
-                    >
-                      <option value="">未設定</option>
-                      {allUsers.map((u) => (
-                        <option key={u.id} value={u.id}>
-                          {u.name}
-                        </option>
-                      ))}
-                    </select>
-                  </div>
-                  <div>
-                    <label className="block text-[11px] font-bold text-slate-700 mb-1">全体進捗</label>
-                    <select
-                      value={infoForm.status || 'not_started'}
-                      onChange={(e) => setInfoForm((prev) => ({ ...prev, status: e.target.value as SiteStatus }))}
-                      className="w-full px-2.5 py-1.5 bg-white border border-slate-300 rounded-lg text-xs font-bold text-slate-800 focus:ring-1 focus:ring-indigo-500"
-                    >
-                      <option value="not_started">未着手</option>
-                      <option value="in_progress">施工進行中</option>
-                      <option value="completed">全施工完了</option>
-                      <option value="on_hold">保留</option>
-                    </select>
-                  </div>
-                </div>
-
-                <div>
-                  <label className="block text-[11px] font-bold text-slate-700 mb-1">備考 / 特記事項</label>
-                  <textarea
-                    rows={2}
-                    value={infoForm.notes || ''}
-                    onChange={(e) => setInfoForm((prev) => ({ ...prev, notes: e.target.value }))}
-                    placeholder="特記事項や現場注意点を記入..."
-                    className="w-full px-2.5 py-1.5 bg-white border border-slate-300 rounded-lg text-xs text-slate-800 focus:ring-1 focus:ring-indigo-500"
-                  />
-                </div>
-              </div>
-            )}
-          </div>
-        )}
-      </div>
+      {/* SECTION 1: 現場詳細情報（入力タブと共通コンポーネント） */}
+      <SiteBasicInfoSection
+        currentSite={currentSite}
+        allUsers={allUsers}
+        isEditingInfo={isEditingInfo}
+        infoForm={infoForm}
+        setInfoForm={setInfoForm}
+        isSaving={isSaving}
+        isInventorySynced={isInventorySynced}
+        isSyncingInventory={isSyncingInventory}
+        siteCodeAutoCheck={siteCodeAutoCheck}
+        onStartEditInfo={onStartEditInfo}
+        onSaveInfo={onSaveInfo}
+        onCancelEditInfo={onCancelEditInfo}
+        onSwitchTab={onSwitchTab}
+        collapsible={true}
+        isOpen={openSections.details}
+        onToggle={() => toggleSection('details')}
+        onForceOpen={() => setOpenSections((prev) => ({ ...prev, details: true }))}
+        sectionRef={sectionRefs.details}
+      />
 
       {/* SECTION 2: 登録写真・施工図面一覧 */}
       <div

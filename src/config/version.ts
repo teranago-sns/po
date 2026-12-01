@@ -4,10 +4,10 @@
  * その日の何番目のバージョンかを示すデイリー番号 (#1, #2, ...) を更新してください。
  */
 export const APP_VERSION = {
-  version: '2026.12.01.4',
+  version: '2026.12.01.6',
   date: '2026-12-01',
-  releaseNumber: 4,
+  releaseNumber: 6,
   timeZone: 'Asia/Tokyo (JST)',
-  display: 'v2026.12.01 #4 (JST)',
-  description: '現場詳細情報の「主担当施工者」を「入力担当者」扱いに変更し、施工担当一覧を廃止'
+  display: 'v2026.12.01 #6 (JST)',
+  description: '現場詳細情報（青系）と起動センサー・CRM連携（緑系）の系統別カラー分けと未保存変更（橙系）の強調表示を追加'
 } as const;
