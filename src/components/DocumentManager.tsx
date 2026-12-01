@@ -130,6 +130,10 @@ export default function DocumentManager({
   const [isSubmittingVer, setIsSubmittingVer] = useState(false);
   const [isVerDragActive, setIsVerDragActive] = useState(false);
   const [deletingVersionNumber, setDeletingVersionNumber] = useState<number | null>(null);
+  const [isHistoryDragActive, setIsHistoryDragActive] = useState(false);
+  const [isAutoUploadingVersion, setIsAutoUploadingVersion] = useState(false);
+  const [historyUploadFeedback, setHistoryUploadFeedback] = useState<{ type: 'success' | 'error'; message: string } | null>(null);
+  const historyFeedbackTimerRef = useRef<number | null>(null);
 
   const fileInputRef = useRef<HTMLInputElement>(null);
   const verFileInputRef = useRef<HTMLInputElement>(null);
@@ -677,7 +681,80 @@ export default function DocumentManager({
   // ------------------------------------------
   const handleOpenHistoryModal = (item: DocumentItem) => {
     setSelectedItemForHistory(item);
+    setIsHistoryDragActive(false);
+    setHistoryUploadFeedback(null);
+    if (historyFeedbackTimerRef.current) {
+      window.clearTimeout(historyFeedbackTimerRef.current);
+      historyFeedbackTimerRef.current = null;
+    }
     setShowHistoryModal(true);
+  };
+
+  const handleCloseHistoryModal = () => {
+    if (isAutoUploadingVersion) return;
+    setIsHistoryDragActive(false);
+    setHistoryUploadFeedback(null);
+    if (historyFeedbackTimerRef.current) {
+      window.clearTimeout(historyFeedbackTimerRef.current);
+      historyFeedbackTimerRef.current = null;
+    }
+    setShowHistoryModal(false);
+  };
+
+  // 文書詳細・改定履歴モーダルへのファイルD&Dで自動新版登録
+  const handleAutoUploadVersionFromHistory = async (targetItem: DocumentItem, droppedFiles: File[]) => {
+    if (!targetItem || droppedFiles.length === 0 || isAutoUploadingVersion) return;
+
+    setIsAutoUploadingVersion(true);
+    setHistoryUploadFeedback(null);
+    if (historyFeedbackTimerRef.current) {
+      window.clearTimeout(historyFeedbackTimerRef.current);
+      historyFeedbackTimerRef.current = null;
+    }
+
+    try {
+      const formData = new FormData();
+      formData.append('uploadedById', currentUser?.id || 'unknown');
+      formData.append('uploadedByName', currentUser?.name || 'ユーザー');
+      formData.append('changeNote', '');
+
+      droppedFiles.forEach(f => {
+        formData.append('files', f);
+      });
+
+      const res = await fetch(`${API_BASE_URL}/documents/items/${targetItem.id}/versions`, {
+        method: 'POST',
+        body: formData
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        throw new Error(data.error || '新バージョンの登録に失敗しました');
+      }
+
+      if (data.item) {
+        setItems(prev => prev.map(it => (it.id === targetItem.id ? data.item : it)));
+        setSelectedItemForHistory(prev => (prev && prev.id === targetItem.id ? data.item : prev));
+      } else {
+        await fetchFoldersAndItems();
+      }
+
+      const registeredVersion = data.version?.versionNumber || data.item?.latestVersionNumber || ((targetItem.latestVersionNumber || 1) + 1);
+      setHistoryUploadFeedback({
+        type: 'success',
+        message: `第 ${registeredVersion} 版として自動登録しました（${droppedFiles.length}件のファイル）`
+      });
+      historyFeedbackTimerRef.current = window.setTimeout(() => {
+        setHistoryUploadFeedback(null);
+        historyFeedbackTimerRef.current = null;
+      }, 4500);
+    } catch (err: any) {
+      setHistoryUploadFeedback({
+        type: 'error',
+        message: err.message || '新バージョンの自動登録に失敗しました'
+      });
+    } finally {
+      setIsAutoUploadingVersion(false);
+    }
   };
 
   const handleOpenDownloadsModal = async (item: DocumentItem) => {
@@ -1869,9 +1946,80 @@ export default function DocumentManager({
       {/* ========================================================= */}
       {/* 4. 文書詳細・改定履歴モーダル */}
       {/* ========================================================= */}
-      {showHistoryModal && selectedItemForHistory && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center p-0 sm:p-4 bg-slate-900/60 backdrop-blur-xs">
-          <div className="bg-white w-full max-w-2xl rounded-none sm:rounded-2xl shadow-xl border-0 sm:border border-slate-200 overflow-hidden flex flex-col h-dvh sm:h-auto max-h-dvh sm:max-h-[90vh]">
+      {showHistoryModal && selectedItemForHistory && (() => {
+        const canRegisterNewVersion = isAdmin || selectedItemForHistory.createdById === currentUser?.id;
+        const nextVersionNumber = (selectedItemForHistory.versions || []).length > 0
+          ? Math.max(...(selectedItemForHistory.versions || []).map(v => Number(v.versionNumber) || 0)) + 1
+          : (selectedItemForHistory.latestVersionNumber || 1) + 1;
+
+        const handleHistoryDragEnterOrOver = (e: React.DragEvent) => {
+          const hasFiles = Array.from(e.dataTransfer?.types || []).includes('Files');
+          if (!hasFiles) return;
+          e.preventDefault();
+          e.stopPropagation();
+          if (canRegisterNewVersion && !isAutoUploadingVersion) {
+            setIsHistoryDragActive(true);
+          }
+        };
+
+        const handleHistoryDragLeave = (e: React.DragEvent) => {
+          if (!e.currentTarget.contains(e.relatedTarget as Node)) {
+            setIsHistoryDragActive(false);
+          }
+        };
+
+        const handleHistoryDrop = (e: React.DragEvent) => {
+          const hasFiles = Array.from(e.dataTransfer?.types || []).includes('Files');
+          if (!hasFiles) return;
+          e.preventDefault();
+          e.stopPropagation();
+          setIsHistoryDragActive(false);
+          if (!canRegisterNewVersion || isAutoUploadingVersion) return;
+          const droppedFiles = e.dataTransfer?.files ? Array.from(e.dataTransfer.files) : [];
+          if (droppedFiles.length > 0) {
+            void handleAutoUploadVersionFromHistory(selectedItemForHistory, droppedFiles);
+          }
+        };
+
+        return (
+        <div
+          onDragEnter={handleHistoryDragEnterOrOver}
+          onDragOver={handleHistoryDragEnterOrOver}
+          onDragLeave={handleHistoryDragLeave}
+          onDrop={handleHistoryDrop}
+          className="fixed inset-0 z-50 flex items-center justify-center p-0 sm:p-4 bg-slate-900/60 backdrop-blur-xs"
+        >
+          <div className="relative bg-white w-full max-w-2xl rounded-none sm:rounded-2xl shadow-xl border-0 sm:border border-slate-200 overflow-hidden flex flex-col h-dvh sm:h-auto max-h-dvh sm:max-h-[90vh]">
+            {/* ドラッグ＆ドロップ時のオーバーレイ */}
+            {isHistoryDragActive && canRegisterNewVersion && (
+              <div className="absolute inset-0 z-30 bg-indigo-50/92 backdrop-blur-[2px] border-2 border-dashed border-indigo-500 rounded-none sm:rounded-2xl flex flex-col items-center justify-center gap-2.5 p-6 text-center pointer-events-none">
+                <div className="w-14 h-14 rounded-2xl bg-indigo-600 text-white flex items-center justify-center shadow-md">
+                  <Upload className="w-7 h-7" />
+                </div>
+                <p className="text-sm sm:text-base font-black text-indigo-900">
+                  ここにドロップして第 {nextVersionNumber} 版として自動登録
+                </p>
+                <p className="text-xs font-medium text-indigo-700/80">
+                  複数ファイルをまとめてドロップすると、そのまま新バージョンとして追加されます
+                </p>
+              </div>
+            )}
+
+            {/* 自動アップロード中オーバーレイ */}
+            {isAutoUploadingVersion && (
+              <div className="absolute inset-0 z-30 bg-white/80 backdrop-blur-[2px] flex flex-col items-center justify-center gap-2.5 p-6 text-center">
+                <div className="w-12 h-12 rounded-2xl bg-indigo-50 border border-indigo-200 text-indigo-600 flex items-center justify-center">
+                  <RefreshCw className="w-6 h-6 animate-spin" />
+                </div>
+                <p className="text-sm font-bold text-slate-800">
+                  第 {nextVersionNumber} 版を登録しています...
+                </p>
+                <p className="text-xs text-slate-500">
+                  完了するまでしばらくお待ちください
+                </p>
+              </div>
+            )}
+
             <div className="p-4 sm:p-5 border-b border-slate-100 flex items-center justify-between bg-slate-50/50 shrink-0">
               <div className="flex items-center gap-2.5 min-w-0">
                 <div className="w-10 h-10 rounded-xl bg-indigo-50 border border-indigo-200 flex items-center justify-center text-indigo-600 shadow-2xs shrink-0">
@@ -1888,14 +2036,42 @@ export default function DocumentManager({
                 </div>
               </div>
               <button
-                onClick={() => setShowHistoryModal(false)}
-                className="p-1.5 text-slate-400 hover:text-slate-600 rounded-lg hover:bg-slate-100 transition-colors cursor-pointer shrink-0"
+                onClick={handleCloseHistoryModal}
+                disabled={isAutoUploadingVersion}
+                className="p-1.5 text-slate-400 hover:text-slate-600 rounded-lg hover:bg-slate-100 transition-colors cursor-pointer shrink-0 disabled:opacity-40"
               >
                 <X className="w-5 h-5" />
               </button>
             </div>
 
             <div className="p-4 sm:p-6 space-y-4 sm:space-y-5 overflow-y-auto flex-1">
+              {/* 自動登録フィードバック通知 */}
+              {historyUploadFeedback && (
+                <div
+                  className={`p-3 rounded-xl border text-xs font-semibold flex items-center justify-between gap-2 ${
+                    historyUploadFeedback.type === 'success'
+                      ? 'bg-emerald-50 border-emerald-200 text-emerald-800'
+                      : 'bg-rose-50 border-rose-200 text-rose-800'
+                  }`}
+                >
+                  <div className="flex items-center gap-2 min-w-0">
+                    {historyUploadFeedback.type === 'success' ? (
+                      <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
+                    ) : (
+                      <AlertCircle className="w-4 h-4 text-rose-600 shrink-0" />
+                    )}
+                    <span>{historyUploadFeedback.message}</span>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => setHistoryUploadFeedback(null)}
+                    className="p-0.5 text-current opacity-60 hover:opacity-100 rounded cursor-pointer shrink-0"
+                  >
+                    <X className="w-3.5 h-3.5" />
+                  </button>
+                </div>
+              )}
+
               {/* 文書概要・説明 */}
               {selectedItemForHistory.description && (
                 <div className="bg-slate-50 p-4 rounded-xl border border-slate-200/80">
@@ -1943,7 +2119,7 @@ export default function DocumentManager({
                   </div>
                   <button
                     onClick={() => {
-                      setShowHistoryModal(false);
+                      handleCloseHistoryModal();
                       handleOpenDownloadsModal(selectedItemForHistory);
                     }}
                     className="text-[10px] font-bold text-indigo-600 hover:text-indigo-800 flex items-center gap-1 mt-1 cursor-pointer"
@@ -1956,18 +2132,25 @@ export default function DocumentManager({
 
               {/* バージョン改定履歴一覧 */}
               <div>
-                <div className="flex items-center justify-between mb-3">
-                  <h4 className="text-xs font-bold text-slate-800 flex items-center gap-1.5">
-                    <History className="w-4 h-4 text-indigo-600" />
-                    <span>バージョン改定履歴 (全{(selectedItemForHistory.versions || []).length}版)</span>
-                  </h4>
-                  {(isAdmin || selectedItemForHistory.createdById === currentUser?.id) && (
+                <div className="flex items-center justify-between mb-2 gap-2 flex-wrap">
+                  <div>
+                    <h4 className="text-xs font-bold text-slate-800 flex items-center gap-1.5">
+                      <History className="w-4 h-4 text-indigo-600" />
+                      <span>バージョン改定履歴 (全{(selectedItemForHistory.versions || []).length}版)</span>
+                    </h4>
+                    {canRegisterNewVersion && (
+                      <p className="text-[11px] text-slate-400 mt-0.5">
+                        ファイルをこの画面にドラッグ＆ドロップすると自動で新版として登録されます
+                      </p>
+                    )}
+                  </div>
+                  {canRegisterNewVersion && (
                     <button
                       onClick={() => {
-                        setShowHistoryModal(false);
+                        handleCloseHistoryModal();
                         handleOpenVersionModal(selectedItemForHistory);
                       }}
-                      className="px-2.5 py-1 bg-indigo-50 hover:bg-indigo-100 text-indigo-700 rounded-lg text-xs font-bold border border-indigo-200 transition-colors flex items-center gap-1 cursor-pointer shadow-2xs"
+                      className="px-2.5 py-1 bg-indigo-50 hover:bg-indigo-100 text-indigo-700 rounded-lg text-xs font-bold border border-indigo-200 transition-colors flex items-center gap-1 cursor-pointer shadow-2xs shrink-0 whitespace-nowrap"
                     >
                       <Upload className="w-3 h-3" />
                       <span>新バージョンを登録</span>
@@ -2089,10 +2272,11 @@ export default function DocumentManager({
                 {(isAdmin || selectedItemForHistory.createdById === currentUser?.id) && (
                   <button
                     onClick={() => {
-                      setShowHistoryModal(false);
+                      handleCloseHistoryModal();
                       handleDeleteDocument(selectedItemForHistory);
                     }}
-                    className="px-3 py-1.5 text-xs font-bold text-rose-600 hover:text-rose-700 hover:bg-rose-50 rounded-xl transition-colors flex items-center gap-1 cursor-pointer"
+                    disabled={isAutoUploadingVersion}
+                    className="px-3 py-1.5 text-xs font-bold text-rose-600 hover:text-rose-700 hover:bg-rose-50 rounded-xl transition-colors flex items-center gap-1 cursor-pointer disabled:opacity-40"
                   >
                     <Trash2 className="w-3.5 h-3.5" />
                     <span>文書を削除</span>
@@ -2100,15 +2284,17 @@ export default function DocumentManager({
                 )}
               </div>
               <button
-                onClick={() => setShowHistoryModal(false)}
-                className="px-4 py-1.5 text-xs font-bold text-slate-600 hover:bg-slate-200 rounded-xl transition-colors cursor-pointer"
+                onClick={handleCloseHistoryModal}
+                disabled={isAutoUploadingVersion}
+                className="px-4 py-1.5 text-xs font-bold text-slate-600 hover:bg-slate-200 rounded-xl transition-colors cursor-pointer disabled:opacity-40"
               >
                 閉じる
               </button>
             </div>
           </div>
         </div>
-      )}
+        );
+      })()}
 
       {/* ========================================================= */}
       {/* 5. ダウンロード履歴 (誰がいつDLしたか) モーダル */}
