@@ -15,7 +15,6 @@ import {
   ExternalLink,
   Eye,
   FileText,
-  HardHat,
   Image as ImageIcon,
   Layers,
   Loader2,
@@ -24,7 +23,6 @@ import {
   Save,
   Send,
   Trash2,
-  User as UserIcon,
 } from 'lucide-react';
 import { Site, SiteAttachment, SiteComment, SiteStatus } from '../../types/site';
 import { AttachmentFile, CalendarEvent, User } from '../../types';
@@ -70,19 +68,7 @@ interface SiteDashboardTabProps {
   onDeleteSite: () => void;
 }
 
-type SectionKey = 'details' | 'media' | 'workers' | 'comments';
-
-interface AggregatedWorker {
-  key: string;
-  user?: User;
-  id?: string;
-  name: string;
-  department?: string;
-  avatarUrl?: string;
-  isCoWorker: boolean;
-  partCount: number;
-  eventCount: number;
-}
+type SectionKey = 'details' | 'media' | 'schedule' | 'comments';
 
 /** JST (Asia/Tokyo) 基準で YYYY-MM-DD の当日日付文字列を返す */
 function getTodayJstDateStr(): string {
@@ -175,16 +161,12 @@ export const SiteDashboardTab: React.FC<SiteDashboardTabProps> = ({
   const computeInitialOpenSections = (): Record<SectionKey, boolean> => {
     const hasInitialMedia =
       (currentSite.attachments?.length || 0) > 0 || drawings.length > 0;
-    const hasInitialWorkers = Boolean(
-      (currentSite.coWorkers && currentSite.coWorkers.length > 0) ||
-        (currentSite.mainParts || []).some((p) => p.workerId || p.workerName) ||
-        siteEvents.length > 0
-    );
+    const hasInitialSchedule = siteEvents.length > 0;
     const hasInitialComments = (currentSite.comments?.length || 0) > 0;
     return {
       details: true,
       media: hasInitialMedia,
-      workers: hasInitialWorkers,
+      schedule: hasInitialSchedule,
       comments: hasInitialComments,
     };
   };
@@ -197,19 +179,17 @@ export const SiteDashboardTab: React.FC<SiteDashboardTabProps> = ({
   // サブトグル状態
   const [showAllPhotos, setShowAllPhotos] = useState(false);
   const [showAllComments, setShowAllComments] = useState(false);
-  const [showScheduleList, setShowScheduleList] = useState(() => siteEvents.length > 0);
   const [brokenPhotoIds, setBrokenPhotoIds] = useState<Record<string, boolean>>({});
 
   // ユーザーの手動トグル操作を記録（手動操作後は自動開閉で上書きしない）
   const manualSectionsRef = useRef<Partial<Record<SectionKey, boolean>>>({});
-  const manualScheduleRef = useRef(false);
   const prevSiteIdRef = useRef(currentSite.id);
 
   // スクロールアンカー参照
   const sectionRefs = {
     details: useRef<HTMLDivElement>(null),
     media: useRef<HTMLDivElement>(null),
-    workers: useRef<HTMLDivElement>(null),
+    schedule: useRef<HTMLDivElement>(null),
     comments: useRef<HTMLDivElement>(null),
   };
 
@@ -222,12 +202,12 @@ export const SiteDashboardTab: React.FC<SiteDashboardTabProps> = ({
   const allCollapsed = Object.values(openSections).every((v) => !v);
 
   const expandAll = () => {
-    manualSectionsRef.current = { details: true, media: true, workers: true, comments: true };
-    setOpenSections({ details: true, media: true, workers: true, comments: true });
+    manualSectionsRef.current = { details: true, media: true, schedule: true, comments: true };
+    setOpenSections({ details: true, media: true, schedule: true, comments: true });
   };
   const collapseAll = () => {
-    manualSectionsRef.current = { details: true, media: true, workers: true, comments: true };
-    setOpenSections({ details: false, media: false, workers: false, comments: false });
+    manualSectionsRef.current = { details: true, media: true, schedule: true, comments: true };
+    setOpenSections({ details: false, media: false, schedule: false, comments: false });
   };
 
   const jumpToSection = (key: SectionKey) => {
@@ -275,108 +255,6 @@ export const SiteDashboardTab: React.FC<SiteDashboardTabProps> = ({
     return { text: `完工予定から ${Math.abs(diff)}日経過`, tone: 'text-rose-600' };
   }, [currentSite.endDate, currentSite.status]);
 
-  // 施工担当メンバー統合リスト（同行者 + 部品担当 + 施工予定参加者 ※主担当施工者は現場詳細と重複するため除外）
-  const workers = useMemo<AggregatedWorker[]>(() => {
-    const map = new Map<string, AggregatedWorker>();
-
-    const findMatchedUser = (id?: string, name?: string): User | undefined => {
-      if (id) {
-        const byId = allUsers.find((u) => String(u.id) === String(id));
-        if (byId) return byId;
-      }
-      if (name) {
-        const trimmed = name.trim();
-        const byName = allUsers.find((u) => u.name.trim() === trimmed);
-        if (byName) return byName;
-      }
-      return undefined;
-    };
-
-    const upsert = (params: {
-      id?: string;
-      name?: string;
-      userObj?: User;
-      isCoWorker?: boolean;
-      addPart?: number;
-      addEvent?: number;
-    }) => {
-      const matched = params.userObj || findMatchedUser(params.id, params.name);
-      const displayName = (matched?.name || params.name || '').trim();
-      const uid = matched?.id || params.id;
-      if (!displayName && !uid) return;
-
-      const key = uid ? `id:${String(uid)}` : `name:${displayName}`;
-      const existing = map.get(key);
-      if (existing) {
-        if (params.isCoWorker) existing.isCoWorker = true;
-        if (params.addPart) existing.partCount += params.addPart;
-        if (params.addEvent) existing.eventCount += params.addEvent;
-        if (!existing.user && matched) {
-          existing.user = matched;
-          existing.avatarUrl = matched.avatarUrl;
-          existing.department = matched.department;
-        }
-      } else {
-        map.set(key, {
-          key,
-          user: matched,
-          id: uid,
-          name: displayName || String(uid),
-          department: matched?.department,
-          avatarUrl: matched?.avatarUrl,
-          isCoWorker: Boolean(params.isCoWorker),
-          partCount: params.addPart || 0,
-          eventCount: params.addEvent || 0,
-        });
-      }
-    };
-
-    // 1. 同行者
-    for (const cw of currentSite.coWorkers || []) {
-      if (typeof cw === 'string') {
-        const trimmed = (cw as string).trim();
-        if (trimmed) upsert({ name: trimmed, isCoWorker: true });
-      } else if (cw && (cw.id || cw.name)) {
-        upsert({ id: cw.id, name: cw.name, isCoWorker: true });
-      }
-    }
-
-    // 2. 主要部品の担当者
-    for (const part of currentSite.mainParts || []) {
-      if (part.workerId || part.workerName) {
-        upsert({
-          id: part.workerId,
-          name: part.workerName,
-          addPart: 1,
-        });
-      }
-    }
-
-    // 3. 施工予定（カレンダー）の参加者
-    for (const evt of siteEvents) {
-      const attendees =
-        evt.attendees && evt.attendees.length > 0
-          ? evt.attendees
-          : evt.createdBy
-            ? [evt.createdBy]
-            : [];
-      for (const att of attendees) {
-        upsert({
-          id: att.id,
-          name: att.name,
-          userObj: att,
-          addEvent: 1,
-        });
-      }
-    }
-
-    return Array.from(map.values()).sort((a, b) => {
-      if (a.partCount !== b.partCount) return b.partCount - a.partCount;
-      if (a.eventCount !== b.eventCount) return b.eventCount - a.eventCount;
-      return a.name.localeCompare(b.name, 'ja');
-    });
-  }, [currentSite.coWorkers, currentSite.mainParts, siteEvents, allUsers]);
-
   // コメント最新順ソート
   const sortedComments = useMemo<SiteComment[]>(() => {
     const list = currentSite.comments || [];
@@ -391,7 +269,7 @@ export const SiteDashboardTab: React.FC<SiteDashboardTabProps> = ({
   const visibleComments = showAllComments ? sortedComments : sortedComments.slice(0, 5);
 
   const hasMediaData = photos.length > 0 || drawings.length > 0 || otherAttachments.length > 0;
-  const hasWorkersData = workers.length > 0 || siteEvents.length > 0;
+  const hasScheduleData = siteEvents.length > 0;
   const hasCommentsData = sortedComments.length > 0;
 
   // 別の現場へ切り替えた際に初期開閉状態をリセットし、非同期読み込みで情報が到着した場合も未操作なら自動展開
@@ -399,14 +277,12 @@ export const SiteDashboardTab: React.FC<SiteDashboardTabProps> = ({
     if (prevSiteIdRef.current !== currentSite.id) {
       prevSiteIdRef.current = currentSite.id;
       manualSectionsRef.current = {};
-      manualScheduleRef.current = false;
       setOpenSections({
         details: true,
         media: hasMediaData,
-        workers: hasWorkersData,
+        schedule: hasScheduleData,
         comments: hasCommentsData,
       });
-      setShowScheduleList(siteEvents.length > 0);
       return;
     }
 
@@ -417,8 +293,8 @@ export const SiteDashboardTab: React.FC<SiteDashboardTabProps> = ({
         next.media = true;
         changed = true;
       }
-      if (!manualSectionsRef.current.workers && hasWorkersData && !prev.workers) {
-        next.workers = true;
+      if (!manualSectionsRef.current.schedule && hasScheduleData && !prev.schedule) {
+        next.schedule = true;
         changed = true;
       }
       if (!manualSectionsRef.current.comments && hasCommentsData && !prev.comments) {
@@ -427,11 +303,7 @@ export const SiteDashboardTab: React.FC<SiteDashboardTabProps> = ({
       }
       return changed ? next : prev;
     });
-
-    if (!manualScheduleRef.current && siteEvents.length > 0) {
-      setShowScheduleList(true);
-    }
-  }, [currentSite.id, hasMediaData, hasWorkersData, hasCommentsData, siteEvents.length]);
+  }, [currentSite.id, hasMediaData, hasScheduleData, hasCommentsData]);
 
   const handleOpenPrimaryCalendar = () => {
     const primaryUser = allUsers.find(
@@ -530,23 +402,23 @@ export const SiteDashboardTab: React.FC<SiteDashboardTabProps> = ({
           </div>
         </button>
 
-        {/* KPI 4: 施工担当・コメント */}
+        {/* KPI 4: 施工予定・コメント */}
         <button
           type="button"
-          onClick={() => jumpToSection('workers')}
+          onClick={() => jumpToSection(siteEvents.length > 0 ? 'schedule' : 'comments')}
           className="text-left p-3.5 bg-white rounded-xl border border-slate-200 hover:border-indigo-300 transition-colors cursor-pointer group"
         >
           <div className="flex items-center justify-between text-[11px] font-semibold text-slate-500">
             <span className="flex items-center gap-1.5">
-              <HardHat className="w-3.5 h-3.5 text-slate-600" />
-              施工担当・申し送り
+              <MessageSquare className="w-3.5 h-3.5 text-slate-600" />
+              施工予定・申し送り
             </span>
             <ChevronRight className="w-3.5 h-3.5 text-slate-300 group-hover:text-indigo-500 transition-colors" />
           </div>
           <div className="mt-1.5 flex items-baseline gap-3 font-mono tabular-nums">
             <span className="text-lg font-extrabold text-slate-900">
-              {workers.length}
-              <span className="text-[11px] font-sans font-semibold text-slate-500 ml-0.5">名</span>
+              {siteEvents.length}
+              <span className="text-[11px] font-sans font-semibold text-slate-500 ml-0.5">予定</span>
             </span>
             <span className="text-slate-300">/</span>
             <span className="text-lg font-extrabold text-slate-900">
@@ -555,7 +427,9 @@ export const SiteDashboardTab: React.FC<SiteDashboardTabProps> = ({
             </span>
           </div>
           <div className="mt-1 text-[11px] text-slate-500 truncate">
-            施工予定・実績 {siteEvents.length}件
+            {sortedComments[0]?.createdAt
+              ? `最終コメント ${formatJstDateTime(sortedComments[0].createdAt)}`
+              : 'クリックで予定・申し送りへ'}
           </div>
         </button>
       </div>
@@ -568,7 +442,7 @@ export const SiteDashboardTab: React.FC<SiteDashboardTabProps> = ({
             [
               { key: 'details', label: '現場詳細' },
               { key: 'media', label: `写真・図面 (${photos.length + drawings.length})` },
-              { key: 'workers', label: `施工担当 (${workers.length})` },
+              { key: 'schedule', label: `施工スケジュール (${siteEvents.length})` },
               { key: 'comments', label: `コメント (${sortedComments.length})` },
             ] as { key: SectionKey; label: string }[]
           ).map((item) => {
@@ -758,7 +632,7 @@ export const SiteDashboardTab: React.FC<SiteDashboardTabProps> = ({
                   </div>
 
                   <div>
-                    <dt className="text-[11px] font-semibold text-slate-500">主担当施工者</dt>
+                    <dt className="text-[11px] font-semibold text-slate-500">入力担当者</dt>
                     <dd className="mt-0.5">
                       {currentSite.primaryWorkerName || currentSite.primaryWorkerId ? (
                         <button
@@ -767,12 +641,12 @@ export const SiteDashboardTab: React.FC<SiteDashboardTabProps> = ({
                             triggerOpenUserModal(currentSite.primaryWorkerId || currentSite.primaryWorkerName)
                           }
                           className="font-bold text-slate-800 hover:text-indigo-600 hover:underline transition-colors cursor-pointer"
-                          title="主担当施工者の社員詳細を表示"
+                          title="入力担当者の社員詳細を表示"
                         >
                           {currentSite.primaryWorkerName}
                         </button>
                       ) : (
-                        <span className="text-slate-400">未定</span>
+                        <span className="text-slate-400">未設定</span>
                       )}
                     </dd>
                   </div>
@@ -988,7 +862,7 @@ export const SiteDashboardTab: React.FC<SiteDashboardTabProps> = ({
                     />
                   </div>
                   <div>
-                    <label className="block text-[11px] font-bold text-slate-700 mb-1">主担当施工者</label>
+                    <label className="block text-[11px] font-bold text-slate-700 mb-1">入力担当者</label>
                     <select
                       value={infoForm.primaryWorkerId || ''}
                       onChange={(e) => {
@@ -1001,7 +875,7 @@ export const SiteDashboardTab: React.FC<SiteDashboardTabProps> = ({
                       }}
                       className="w-full px-2.5 py-1.5 bg-white border border-slate-300 rounded-lg text-xs text-slate-800 focus:ring-1 focus:ring-indigo-500"
                     >
-                      <option value="">未割り当て</option>
+                      <option value="">未設定</option>
                       {allUsers.map((u) => (
                         <option key={u.id} value={u.id}>
                           {u.name}
@@ -1315,29 +1189,29 @@ export const SiteDashboardTab: React.FC<SiteDashboardTabProps> = ({
         )}
       </div>
 
-      {/* SECTION 3: 施工担当一覧・施工スケジュール */}
+      {/* SECTION 3: 施工スケジュール */}
       <div
-        ref={sectionRefs.workers}
+        ref={sectionRefs.schedule}
         className="bg-white rounded-xl border border-slate-200 overflow-hidden"
       >
         <div className="px-4 py-3 bg-slate-50/70 border-b border-slate-200/80 flex flex-wrap items-center justify-between gap-2">
           <button
             type="button"
-            onClick={() => toggleSection('workers')}
+            onClick={() => toggleSection('schedule')}
             className="flex items-center gap-2 text-left min-w-0 flex-1 cursor-pointer group"
-            aria-expanded={openSections.workers}
+            aria-expanded={openSections.schedule}
           >
             <ChevronDown
               className={`w-4 h-4 text-slate-400 group-hover:text-indigo-600 transition-transform duration-150 shrink-0 ${
-                openSections.workers ? 'rotate-0' : '-rotate-90'
+                openSections.schedule ? 'rotate-0' : '-rotate-90'
               }`}
             />
-            <HardHat className="w-4 h-4 text-amber-600 shrink-0" />
+            <Calendar className="w-4 h-4 text-amber-600 shrink-0" />
             <span className="font-bold text-sm text-slate-900 whitespace-nowrap">
-              施工担当一覧・スケジュール
+              施工スケジュール
             </span>
             <span className="text-xs text-slate-500 font-mono tabular-nums truncate">
-              担当 {workers.length}名 · 予定・実績 {siteEvents.length}件
+              予定・実績 {siteEvents.length}件
             </span>
           </button>
 
@@ -1361,89 +1235,14 @@ export const SiteDashboardTab: React.FC<SiteDashboardTabProps> = ({
           </div>
         </div>
 
-        {openSections.workers && (
-          <div className="p-4 space-y-4">
-            {/* 施工担当メンバー一覧 */}
-            {workers.length === 0 ? (
+        {openSections.schedule && (
+          <div className="p-4">
+            {siteEvents.length === 0 ? (
               <div className="py-5 px-4 bg-slate-50/70 border border-dashed border-slate-200 rounded-lg text-center text-xs text-slate-500">
-                施工担当者はまだ割り当てられていません。主要部品の担当者設定、または「施工予定・実績」タブ／カレンダーから予定を登録すると一覧表示されます。
+                カレンダーに紐づく施工予定・実績はまだありません。
               </div>
             ) : (
-              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2.5">
-                {workers.map((w) => {
-                  const roleParts: string[] = [];
-                  if (w.isCoWorker) roleParts.push('同行');
-                  if (w.partCount > 0) roleParts.push(`部品 ${w.partCount}台`);
-                  if (w.eventCount > 0) roleParts.push(`予定 ${w.eventCount}件`);
-
-                  return (
-                    <button
-                      key={w.key}
-                      type="button"
-                      onClick={() => triggerOpenUserModal(w.user || w.id || w.name)}
-                      className="flex items-center gap-3 p-2.5 rounded-lg border border-slate-200 hover:border-indigo-300 hover:bg-slate-50/70 text-left transition-colors cursor-pointer group"
-                      title={`${w.name} さんの社員詳細を表示`}
-                    >
-                      {w.avatarUrl || w.user ? (
-                        <img
-                          src={getAvatarUrl(w.avatarUrl)}
-                          onError={handleAvatarError}
-                          alt={w.name}
-                          className="w-9 h-9 rounded-full object-cover border border-slate-200 shrink-0"
-                        />
-                      ) : (
-                        <div className="w-9 h-9 rounded-full bg-slate-100 text-slate-500 flex items-center justify-center shrink-0">
-                          <UserIcon className="w-4 h-4" />
-                        </div>
-                      )}
-                      <div className="min-w-0 flex-1">
-                        <div className="flex items-baseline gap-1.5 min-w-0">
-                          <span className="font-bold text-xs text-slate-900 group-hover:text-indigo-700 truncate">
-                            {w.name}
-                          </span>
-                          {w.department && (
-                            <span className="text-[10px] text-slate-400 truncate">
-                              {w.department}
-                            </span>
-                          )}
-                        </div>
-                        <div className="text-[11px] text-slate-500 font-medium truncate mt-0.5">
-                          {roleParts.length > 0 ? roleParts.join(' · ') : '施工担当'}
-                        </div>
-                      </div>
-                    </button>
-                  );
-                })}
-              </div>
-            )}
-
-            {/* 施工スケジュール（サブトグル） */}
-            <div className="pt-3 border-t border-slate-100 space-y-2.5">
-              <button
-                type="button"
-                onClick={() => {
-                  manualScheduleRef.current = true;
-                  setShowScheduleList((prev) => !prev);
-                }}
-                className="flex items-center gap-1.5 text-xs font-bold text-slate-700 hover:text-indigo-700 transition-colors cursor-pointer"
-                aria-expanded={showScheduleList}
-              >
-                <ChevronDown
-                  className={`w-3.5 h-3.5 text-slate-400 transition-transform duration-150 ${
-                    showScheduleList ? 'rotate-0' : '-rotate-90'
-                  }`}
-                />
-                <span>施工スケジュール一覧</span>
-                <span className="font-mono tabular-nums text-slate-400">({siteEvents.length}件)</span>
-              </button>
-
-              {showScheduleList && (
-                siteEvents.length === 0 ? (
-                  <div className="text-xs text-slate-400 py-2">
-                    カレンダーに紐づく施工予定・実績はまだありません。
-                  </div>
-                ) : (
-                  <div className="border border-slate-200 rounded-lg divide-y divide-slate-100">
+              <div className="border border-slate-200 rounded-lg divide-y divide-slate-100">
                     {siteEvents.map((evt, idx) => {
                       const startDate = new Date(evt.start);
                       const endDate = evt.end ? new Date(evt.end) : null;
@@ -1579,10 +1378,8 @@ export const SiteDashboardTab: React.FC<SiteDashboardTabProps> = ({
                         </div>
                       );
                     })}
-                  </div>
-                )
-              )}
-            </div>
+              </div>
+            )}
           </div>
         )}
       </div>

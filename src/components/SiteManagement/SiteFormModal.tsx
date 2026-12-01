@@ -613,7 +613,7 @@ export const SiteFormModal: React.FC<SiteFormModalProps> = ({
           {/* 3. 工期・施工者設定 */}
           <div className="space-y-4">
             <h4 className="font-bold text-sm text-slate-800 border-b border-slate-200 pb-1.5">
-              工期・主担当施工者
+              工期・入力担当者
             </h4>
 
             <div className="grid grid-cols-1 sm:grid-cols-4 gap-4">
@@ -655,7 +655,7 @@ export const SiteFormModal: React.FC<SiteFormModalProps> = ({
 
               <div>
                 <label className="block text-xs font-semibold text-slate-600 mb-1">
-                  主担当施工者
+                  入力担当者
                 </label>
                 <select
                   value={primaryWorkerId}

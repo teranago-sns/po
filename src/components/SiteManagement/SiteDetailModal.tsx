@@ -1147,7 +1147,7 @@ export const SiteDetailModal: React.FC<SiteDetailModalProps> = ({
   const handleExportCsv = () => {
     if (!currentSite) return;
     const rows = [
-      ['現場コード', '図面番号', '現場名', 'EG台数', '号機/台数', '元請', '工期開始', '工期終了', '施工日', '主担当', '部品型番', '品名', '入庫日', '出庫日', '部品施工日', '部品担当', '進捗状況'],
+      ['現場コード', '図面番号', '現場名', 'EG台数', '号機/台数', '元請', '工期開始', '工期終了', '施工日', '入力担当', '部品型番', '品名', '入庫日', '出庫日', '部品施工日', '部品担当', '進捗状況'],
       ...currentSite.mainParts.map((p, idx) => {
         const total = p.originalQuantity && p.originalQuantity > 1 ? p.originalQuantity : (currentSite.egCount > 1 ? currentSite.egCount : (currentSite.mainParts.length > 1 ? currentSite.mainParts.length : 1));
         const uIdx = p.unitIndex || (idx + 1);
