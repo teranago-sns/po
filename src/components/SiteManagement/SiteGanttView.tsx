@@ -173,7 +173,8 @@ export const SiteGanttView: React.FC<SiteGanttViewProps> = ({ sites, onSelectSit
             >
               <option value="all">すべて</option>
               <option value="not_started">未着手</option>
-              <option value="in_progress">進行中</option>
+              <option value="scheduled">予定済</option>
+              <option value="in_progress">施工中</option>
               <option value="completed">完了</option>
               <option value="on_hold">保留</option>
             </select>
@@ -370,20 +371,20 @@ export const SiteGanttView: React.FC<SiteGanttViewProps> = ({ sites, onSelectSit
                             })()}
                           </div>
                           <div className="text-right shrink-0">
-                            {part.workerName || part.workerId || site.primaryWorkerName || site.primaryWorkerId ? (
+                            {part.workerName || part.workerId ? (
                               <button
                                 type="button"
                                 onClick={(e) => {
                                   e.stopPropagation();
-                                  triggerOpenUserModal(part.workerId || part.workerName || site.primaryWorkerId || site.primaryWorkerName);
+                                  triggerOpenUserModal(part.workerId || part.workerName);
                                 }}
                                 className="text-[11px] text-slate-500 hover:text-indigo-600 hover:underline font-medium transition-colors cursor-pointer"
                                 title="担当者の社員詳細を表示"
                               >
-                                {part.workerName || site.primaryWorkerName}
+                                {part.workerName}
                               </button>
                             ) : (
-                              <span className="text-[11px] text-slate-500">未割当</span>
+                              <span className="text-[11px] text-slate-400">未割当</span>
                             )}
                           </div>
                         </div>

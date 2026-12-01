@@ -515,8 +515,8 @@ export function buildInitialSelfInspectionFromSite(
       fittingNo: mp.fittingNo || fittingLabel,
       engineSerialNo: mp.serialNo || '',
       engineInstallDate: mp.constructionDate || site.constructionDate || '',
-      constructionInputBy: mp.workerName || site.primaryWorkerName || currentUser.name,
-      doorLedgerInputBy: currentUser.name,
+      constructionInputBy: mp.workerName || '',
+      doorLedgerInputBy: '',
     });
 
     // 主要部品自身も解析対象候補へ追加
@@ -563,8 +563,8 @@ export function buildInitialSelfInspectionFromSite(
     siteName: site.siteName || '',
     drawingNo: site.orderNo || '',
     inspectionDate: site.constructionDate || todayStr,
-    inspectorId: currentUser.id,
-    inspectorName: site.primaryWorkerName || currentUser.name,
+    inspectorId: '',
+    inspectorName: '',
     officeId: currentUser.officeId || 'default',
     officeName: currentUser.office || '全社共通',
     managementNo: '',

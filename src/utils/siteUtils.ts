@@ -1,4 +1,5 @@
 import { PartStatus, Site, SiteMainPart, SiteStatus, SiteSubPart } from '../types/site';
+import { CalendarEvent } from '../types';
 
 /**
  * 主要部品の建具番号（例: "AD1", "W-1", "SD-1", "1" 等）を解決するユーティリティ
@@ -204,8 +205,8 @@ export function expandExternalSitePayload(
           inStockDate: inDate || undefined,
           outStockDate: outDate || undefined,
           constructionDate: options?.defaultConstructionDate || sDate || undefined,
-          workerId: options?.primaryWorkerId,
-          workerName: options?.primaryWorkerName,
+          workerId: undefined,
+          workerName: undefined,
           status: deriveInventoryPartStatus(inDate, outDate),
           note: noteStr || (pFittingNo ? `建具: ${pFittingNo}` : ''),
         });
@@ -356,6 +357,7 @@ export interface InventorySyncResult {
   addedMainPartsCount: number;
   replacedMainPartsCount: number;
   changedSubPartsCount: number;
+  changedSubStatusesCount: number;
   expandedMainPartsCount: number;
   expandedSubPartsCount: number;
   summaryMessage: string;
@@ -376,8 +378,6 @@ export function mergeInventorySyncWithSite(
   }
 ): InventorySyncResult {
   const expanded = expandExternalSitePayload(externalRawData, {
-    primaryWorkerId: currentSite.primaryWorkerId,
-    primaryWorkerName: currentSite.primaryWorkerName,
     defaultConstructionDate: currentSite.constructionDate || currentSite.startDate || '',
   });
 
@@ -394,6 +394,7 @@ export function mergeInventorySyncWithSite(
       addedMainPartsCount: 0,
       replacedMainPartsCount: 0,
       changedSubPartsCount: 0,
+      changedSubStatusesCount: 0,
       expandedMainPartsCount: 0,
       expandedSubPartsCount: 0,
       summaryMessage: '',
@@ -408,6 +409,7 @@ export function mergeInventorySyncWithSite(
   let addedMainPartsCount = 0;
   let replacedMainPartsCount = 0;
   let changedSubPartsCount = 0;
+  let changedSubStatusesCount = 0;
 
   const targetSiteCode = (options?.siteCodeOverride || expanded.siteCode || currentSite.siteCode || '').trim();
   const siteLevelUpdates: Partial<Site> = {};
@@ -621,9 +623,10 @@ export function mergeInventorySyncWithSite(
     : expanded.subParts.length > 0 && toSubSig(expanded.subParts) !== toSubSig(prevSubCache);
 
   if (hasSubChanges) {
-    // 何件の付属部品に日付・構成変更があったか算出
+    // 何件の付属部品に日付・構成変更・ステータス変更があったか算出
     const prevMap = new Map(prevSubCache.map((s) => [`${s.fittingNo || ''}|${s.partCode}|${s.partName}`, s]));
     let diffCount = 0;
+    let statusDiffCount = 0;
     for (const ns of expanded.subParts) {
       const old = prevMap.get(`${ns.fittingNo || ''}|${ns.partCode}|${ns.partName}`);
       if (
@@ -635,22 +638,23 @@ export function mergeInventorySyncWithSite(
       ) {
         diffCount++;
       }
+      if (old) {
+        const oldSubStatus = deriveInventoryPartStatus(old.inStockDate, old.outStockDate);
+        const newSubStatus = deriveInventoryPartStatus(ns.inStockDate, ns.outStockDate);
+        if (oldSubStatus !== newSubStatus) {
+          statusDiffCount++;
+        }
+      }
     }
     changedSubPartsCount = expanded.subParts.length > 0 ? Math.max(diffCount, 1) : prevSubCache.length;
+    changedSubStatusesCount = statusDiffCount;
     siteLevelUpdates.subPartsCache = expanded.subParts;
     hasChanges = true;
   }
 
-  // 部品ステータスが waiting_stock より進んだ場合、未着手 → 進行中へ同期
-  let nextSiteStatus: SiteStatus = currentSite.status;
-  if (
-    currentSite.status === 'not_started' &&
-    nextMainParts.length > 0 &&
-    nextMainParts.some((p) => p.status !== 'waiting_stock')
-  ) {
-    nextSiteStatus = 'in_progress';
-    hasChanges = true;
-  }
+  // 在庫同期では現場全体の進捗ステータス（未着手 → 施工中 等）を自動昇格させない
+  // （現場ステータスは施工スケジュール登録・乗り込み日時により管理する）
+  const nextSiteStatus: SiteStatus = currentSite.status;
 
   const updatedSite: Site = hasChanges
     ? {
@@ -679,7 +683,9 @@ export function mergeInventorySyncWithSite(
       `主要部品の入出庫・進捗を更新 (${Math.max(changedMainDatesCount, changedMainStatusesCount)}台)`
     );
   }
-  if (changedSubPartsCount > 0) {
+  if (changedSubStatusesCount > 0) {
+    summaryParts.push(`付属部品の入出庫ステータスを更新 (${changedSubStatusesCount}件)`);
+  } else if (changedSubPartsCount > 0) {
     summaryParts.push(`付属部品の入出庫情報を更新 (${expanded.subParts.length}件)`);
   }
   if (summaryParts.length === 0 && changedMainMetaCount > 0) {
@@ -702,10 +708,124 @@ export function mergeInventorySyncWithSite(
     addedMainPartsCount,
     replacedMainPartsCount,
     changedSubPartsCount,
+    changedSubStatusesCount,
     expandedMainPartsCount: expanded.mainParts.length,
     expandedSubPartsCount: expanded.subParts.length,
     summaryMessage: summaryParts.join(' / '),
   };
+}
+
+/**
+ * カレンダー予定の開始日時を日本標準時 (JST / UTC+9) 基準の epoch ミリ秒へ変換する
+ */
+export function parseEventStartMsJst(evt: Pick<CalendarEvent, 'start' | 'isAllDay'>): number | null {
+  if (!evt?.start) return null;
+  const raw = String(evt.start).trim();
+  if (!raw) return null;
+
+  // 終日イベントはその日の JST 00:00:00 を乗り込み開始時刻とする
+  if (evt.isAllDay) {
+    const dateOnlyMatch = raw.match(/^(\d{4}-\d{2}-\d{2})/);
+    if (dateOnlyMatch && !/[zZ]|[+-]\d{2}:\d{2}$/.test(raw)) {
+      const ms = new Date(`${dateOnlyMatch[1]}T00:00:00+09:00`).getTime();
+      return Number.isNaN(ms) ? null : ms;
+    }
+    const parsed = new Date(raw);
+    if (Number.isNaN(parsed.getTime())) return null;
+    const jstYmd = new Intl.DateTimeFormat('en-CA', {
+      timeZone: 'Asia/Tokyo',
+      year: 'numeric',
+      month: '2-digit',
+      day: '2-digit',
+    }).format(parsed);
+    const ms = new Date(`${jstYmd}T00:00:00+09:00`).getTime();
+    return Number.isNaN(ms) ? null : ms;
+  }
+
+  // タイムゾーン指定あり (Z または +09:00 等)
+  if (/[zZ]$|[+-]\d{2}:?\d{2}$/.test(raw)) {
+    const ms = new Date(raw).getTime();
+    return Number.isNaN(ms) ? null : ms;
+  }
+
+  // 日付のみ (YYYY-MM-DD) -> JST 00:00:00
+  if (/^\d{4}-\d{2}-\d{2}$/.test(raw)) {
+    const ms = new Date(`${raw}T00:00:00+09:00`).getTime();
+    return Number.isNaN(ms) ? null : ms;
+  }
+
+  // タイムゾーンなし日時 (YYYY-MM-DDTHH:mm[:ss] または YYYY-MM-DD HH:mm[:ss]) -> JST として解釈
+  const normalized = raw.replace(' ', 'T');
+  const withSeconds = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}$/.test(normalized)
+    ? `${normalized}:00`
+    : normalized;
+  const ms = new Date(`${withSeconds}+09:00`).getTime();
+  return Number.isNaN(ms) ? null : ms;
+}
+
+/**
+ * 対象現場に紐づく施工スケジュール（カレンダー予定）を JST 開始日時昇順で抽出する
+ */
+export function getSiteLinkedEvents(site: Site, allEvents: CalendarEvent[] = []): CalendarEvent[] {
+  if (!site || !Array.isArray(allEvents) || allEvents.length === 0) return [];
+  const siteCodeNorm = (site.siteCode || '').trim().toLowerCase();
+  const siteNameNorm = (site.siteName || '').trim();
+
+  return allEvents
+    .filter((e) => {
+      if (e.siteId && String(e.siteId) === String(site.id)) return true;
+      if (e.siteCode && siteCodeNorm && e.siteCode.trim().toLowerCase() === siteCodeNorm) return true;
+      if (e.type === 'construction') {
+        if (siteCodeNorm && e.title && e.title.toLowerCase().includes(siteCodeNorm)) return true;
+        if (siteNameNorm && e.title && e.title.includes(siteNameNorm)) return true;
+      }
+      return false;
+    })
+    .sort((a, b) => (parseEventStartMsJst(a) ?? 0) - (parseEventStartMsJst(b) ?? 0));
+}
+
+/**
+ * 施工スケジュールに担当者（参加者または登録者）が紐づいているか判定する
+ */
+export function hasScheduleParticipant(evt: CalendarEvent): boolean {
+  if (Array.isArray(evt.attendees) && evt.attendees.length > 0) return true;
+  if (evt.createdBy && (evt.createdBy.id || evt.createdBy.name)) return true;
+  return false;
+}
+
+/**
+ * 施工スケジュールの登録状況と JST 現在時刻から現場の有効ステータスを算出する
+ * - 全施工完了 (completed) / 保留 (on_hold) はそのまま維持
+ * - 施工スケジュールに誰かが登録されている場合:
+ *   - 最も早い乗り込み開始日時より前 → 予定済 (scheduled)
+ *   - 乗り込み開始日時以降 → 施工中 (in_progress)
+ * - 施工スケジュール未登録の場合:
+ *   - 予定済だった場合は未着手 (not_started) へ戻し、それ以外は現ステータスを維持（新規登録直後は未着手）
+ */
+export function deriveSiteStatusFromSchedules(
+  site: Site,
+  siteEvents: CalendarEvent[] = [],
+  nowMs: number = Date.now()
+): SiteStatus {
+  if (site.status === 'completed' || site.status === 'on_hold') {
+    return site.status;
+  }
+
+  const assignedStartTimes = siteEvents
+    .filter(hasScheduleParticipant)
+    .map((evt) => parseEventStartMsJst(evt))
+    .filter((ms): ms is number => ms !== null);
+
+  if (assignedStartTimes.length > 0) {
+    const earliestStartMs = Math.min(...assignedStartTimes);
+    return nowMs >= earliestStartMs ? 'in_progress' : 'scheduled';
+  }
+
+  if (site.status === 'scheduled') {
+    return 'not_started';
+  }
+
+  return site.status || 'not_started';
 }
 
 export interface SubPartFittingGroup {

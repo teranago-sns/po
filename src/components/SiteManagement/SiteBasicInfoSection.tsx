@@ -17,13 +17,15 @@ import { SITE_CODE_PATTERN } from '../../utils/siteUtils';
 
 export const SITE_STATUS_LABEL: Record<SiteStatus, string> = {
   not_started: '未着手',
-  in_progress: '施工進行中',
+  scheduled: '予定済',
+  in_progress: '施工中',
   completed: '全施工完了',
   on_hold: '保留',
 };
 
 export const SITE_STATUS_COLOR: Record<SiteStatus, string> = {
   not_started: 'text-slate-600',
+  scheduled: 'text-amber-700',
   in_progress: 'text-indigo-700',
   completed: 'text-emerald-700',
   on_hold: 'text-rose-700',
@@ -503,7 +505,8 @@ export const SiteBasicInfoSection: React.FC<SiteBasicInfoSectionProps> = ({
                     className="w-full px-2.5 py-1.5 bg-white border border-slate-300 rounded-lg text-xs font-bold text-slate-800 focus:ring-1 focus:ring-indigo-500"
                   >
                     <option value="not_started">未着手</option>
-                    <option value="in_progress">施工進行中</option>
+                    <option value="scheduled">予定済</option>
+                    <option value="in_progress">施工中</option>
                     <option value="completed">全施工完了</option>
                     <option value="on_hold">保留</option>
                   </select>

@@ -406,8 +406,8 @@ export function useSiteSelfInspection(params: {
     if (!record) return;
     const nextIndex = record.doors.length + 1;
     const newDoor = createEmptySelfInspectionDoor(nextIndex, effectiveConfig, {
-      constructionInputBy: record.inspectorName || currentUser.name,
-      doorLedgerInputBy: currentUser.name,
+      constructionInputBy: record.inspectorName || '',
+      doorLedgerInputBy: '',
     });
     setRecord((prev) => (prev ? { ...prev, doors: [...prev.doors, newDoor] } : prev));
     setSelectedDoorIdx(record.doors.length);

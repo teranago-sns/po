@@ -13,6 +13,7 @@ import { SiteGanttView } from './SiteGanttView';
 import { WorkerScheduleView } from './WorkerScheduleView';
 import { SiteFormModal } from './SiteFormModal';
 import { SiteDetailModal } from './SiteDetailModal';
+import { deriveSiteStatusFromSchedules, getSiteLinkedEvents } from '../../utils/siteUtils';
 
 interface SiteManagementProps {
   currentUser: User;
@@ -42,6 +43,7 @@ export const SiteManagement: React.FC<SiteManagementProps> = ({
   onDeleteEvent,
 }) => {
   const [sites, setSites] = useState<Site[]>([]);
+  const [fetchedEvents, setFetchedEvents] = useState<CalendarEvent[]>([]);
   const [isLoading, setIsLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
 
@@ -80,6 +82,41 @@ export const SiteManagement: React.FC<SiteManagementProps> = ({
   useEffect(() => {
     fetchSites();
   }, [fetchSites]);
+
+  // 親から events が渡されていない場合は施工スケジュール判定用に自動取得
+  useEffect(() => {
+    if (events && events.length > 0) return;
+    let isMounted = true;
+    fetch(`${API_BASE_URL}/events?all=true`)
+      .then((res) => (res.ok ? res.json() : null))
+      .then((data) => {
+        if (!isMounted || !data) return;
+        if (Array.isArray(data)) {
+          setFetchedEvents(data);
+        } else if (Array.isArray(data.events)) {
+          setFetchedEvents(data.events);
+        }
+      })
+      .catch(() => {});
+    return () => {
+      isMounted = false;
+    };
+  }, [events]);
+
+  const activeEvents = useMemo(
+    () => (events && events.length > 0 ? events : fetchedEvents),
+    [events, fetchedEvents]
+  );
+
+  // 施工スケジュール登録状況・乗り込み日時(JST)に基づき各現場の有効ステータスを反映
+  const effectiveSites = useMemo(() => {
+    const nowMs = Date.now();
+    return sites.map((site) => {
+      const linked = getSiteLinkedEvents(site, activeEvents);
+      const derivedStatus = deriveSiteStatusFromSchedules(site, linked, nowMs);
+      return derivedStatus === site.status ? site : { ...site, status: derivedStatus };
+    });
+  }, [sites, activeEvents]);
 
   // 指定された initialSiteId に基づき自動的に現場詳細モーダルをオープン
   useEffect(() => {
@@ -140,7 +177,7 @@ export const SiteManagement: React.FC<SiteManagementProps> = ({
 
   // 絞り込み
   const filteredSites = useMemo(() => {
-    return sites.filter(site => {
+    return effectiveSites.filter(site => {
       if (statusFilter !== 'all' && site.status !== statusFilter) return false;
       if (workerFilter !== 'all') {
         const matchPrimary = site.primaryWorkerId === workerFilter;
@@ -159,16 +196,17 @@ export const SiteManagement: React.FC<SiteManagementProps> = ({
       }
       return true;
     });
-  }, [sites, statusFilter, workerFilter, searchQuery]);
+  }, [effectiveSites, statusFilter, workerFilter, searchQuery]);
 
   // KPI 集計
   const stats = useMemo(() => {
-    const total = sites.length;
-    const inProgress = sites.filter(s => s.status === 'in_progress').length;
-    const completed = sites.filter(s => s.status === 'completed').length;
-    const notStarted = sites.filter(s => s.status === 'not_started').length;
-    return { total, inProgress, completed, notStarted };
-  }, [sites]);
+    const total = effectiveSites.length;
+    const inProgress = effectiveSites.filter(s => s.status === 'in_progress').length;
+    const scheduled = effectiveSites.filter(s => s.status === 'scheduled').length;
+    const completed = effectiveSites.filter(s => s.status === 'completed').length;
+    const notStarted = effectiveSites.filter(s => s.status === 'not_started').length;
+    return { total, inProgress, scheduled, completed, notStarted };
+  }, [effectiveSites]);
 
   return (
     <div className="flex-1 min-w-0 max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-6 space-y-6">
@@ -211,18 +249,22 @@ export const SiteManagement: React.FC<SiteManagementProps> = ({
       </div>
 
       {/* KPIサマリーカード */}
-      <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
+      <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-3">
         <div className="bg-white p-4 rounded-xl border border-slate-200 shadow-2xs">
           <span className="text-xs font-semibold text-slate-500">登録現場総数</span>
           <div className="text-2xl font-black text-slate-800 mt-1">{stats.total} <span className="text-xs font-normal text-slate-400">現場</span></div>
         </div>
-        <div className="bg-white p-4 rounded-xl border border-blue-200/60 shadow-2xs">
-          <span className="text-xs font-semibold text-blue-600">施工進行中</span>
-          <div className="text-2xl font-black text-blue-700 mt-1">{stats.inProgress} <span className="text-xs font-normal text-slate-400">現場</span></div>
+        <div className="bg-white p-4 rounded-xl border border-slate-200/80 shadow-2xs">
+          <span className="text-xs font-semibold text-slate-600">未着手</span>
+          <div className="text-2xl font-black text-slate-700 mt-1">{stats.notStarted} <span className="text-xs font-normal text-slate-400">現場</span></div>
         </div>
         <div className="bg-white p-4 rounded-xl border border-amber-200/60 shadow-2xs">
-          <span className="text-xs font-semibold text-amber-600">未着手・準備中</span>
-          <div className="text-2xl font-black text-amber-700 mt-1">{stats.notStarted} <span className="text-xs font-normal text-slate-400">現場</span></div>
+          <span className="text-xs font-semibold text-amber-700">予定済</span>
+          <div className="text-2xl font-black text-amber-700 mt-1">{stats.scheduled} <span className="text-xs font-normal text-slate-400">現場</span></div>
+        </div>
+        <div className="bg-white p-4 rounded-xl border border-blue-200/60 shadow-2xs">
+          <span className="text-xs font-semibold text-blue-600">施工中</span>
+          <div className="text-2xl font-black text-blue-700 mt-1">{stats.inProgress} <span className="text-xs font-normal text-slate-400">現場</span></div>
         </div>
         <div className="bg-white p-4 rounded-xl border border-emerald-200/60 shadow-2xs">
           <span className="text-xs font-semibold text-emerald-600">完了</span>
@@ -295,7 +337,8 @@ export const SiteManagement: React.FC<SiteManagementProps> = ({
                 >
                   <option value="all">すべて</option>
                   <option value="not_started">未着手</option>
-                  <option value="in_progress">進行中</option>
+                  <option value="scheduled">予定済</option>
+                  <option value="in_progress">施工中</option>
                   <option value="completed">完了</option>
                   <option value="on_hold">保留</option>
                 </select>
@@ -362,14 +405,16 @@ export const SiteManagement: React.FC<SiteManagementProps> = ({
                             </span>
                           )}
                         </div>
-                        <span className={`text-[10px] font-bold px-2 py-0.5 rounded-full shrink-0 ${
+                        <span className={`text-[10px] font-bold px-2 py-0.5 rounded-full shrink-0 whitespace-nowrap ${
                           site.status === 'completed' ? 'bg-emerald-100 text-emerald-800' :
                           site.status === 'in_progress' ? 'bg-blue-100 text-blue-800' :
+                          site.status === 'scheduled' ? 'bg-amber-100 text-amber-800' :
                           site.status === 'on_hold' ? 'bg-rose-100 text-rose-800' :
                           'bg-slate-100 text-slate-700'
                         }`}>
                           {site.status === 'completed' ? '完了' :
-                           site.status === 'in_progress' ? '進行中' :
+                           site.status === 'in_progress' ? '施工中' :
+                           site.status === 'scheduled' ? '予定済' :
                            site.status === 'on_hold' ? '保留' : '未着手'}
                         </span>
                       </div>
@@ -439,13 +484,13 @@ export const SiteManagement: React.FC<SiteManagementProps> = ({
 
       {/* 2. ガントチャートビュー */}
       {activeView === 'gantt' && (
-        <SiteGanttView sites={sites} onSelectSite={handleOpenDetail} />
+        <SiteGanttView sites={effectiveSites} onSelectSite={handleOpenDetail} />
       )}
 
       {/* 3. 施工者スケジュールビュー */}
       {activeView === 'worker' && (
         <WorkerScheduleView
-          sites={sites}
+          sites={effectiveSites}
           currentUser={currentUser}
           allUsers={allUsers}
           onSelectSite={handleOpenDetail}
@@ -468,7 +513,7 @@ export const SiteManagement: React.FC<SiteManagementProps> = ({
       {isDetailOpen && selectedSite && (
         <SiteDetailModal
           site={selectedSite}
-          sites={sites}
+          sites={effectiveSites}
           isOpen={isDetailOpen}
           onClose={() => {
             setIsDetailOpen(false);
@@ -480,7 +525,7 @@ export const SiteManagement: React.FC<SiteManagementProps> = ({
           allUsers={allUsers}
           offices={offices}
           divisions={divisions}
-          events={events}
+          events={activeEvents}
           onNavigateToCalendar={onNavigateToCalendar}
           onAddEvent={onAddEvent}
           onUpdateEvent={onUpdateEvent}

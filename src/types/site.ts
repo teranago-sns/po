@@ -1,4 +1,4 @@
-export type SiteStatus = 'not_started' | 'in_progress' | 'completed' | 'on_hold';
+export type SiteStatus = 'not_started' | 'scheduled' | 'in_progress' | 'completed' | 'on_hold';
 
 export type PartStatus = 'waiting_stock' | 'stock_in' | 'stock_out' | 'constructed' | 'inspected';
 

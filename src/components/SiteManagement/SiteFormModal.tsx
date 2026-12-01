@@ -187,10 +187,7 @@ export const SiteFormModal: React.FC<SiteFormModalProps> = ({
         }
       }
 
-      const primaryUser = allUsers.find(u => u.id === primaryWorkerId) || currentUser;
       const expanded = expandExternalSitePayload(detailData, {
-        primaryWorkerId: primaryUser.id,
-        primaryWorkerName: primaryUser.name,
         defaultConstructionDate: constructionDate || startDate || ''
       });
 
@@ -271,8 +268,8 @@ export const SiteFormModal: React.FC<SiteFormModalProps> = ({
         quantity: 1,
         unit: '台',
         status: 'waiting_stock',
-        workerId: primaryWorkerId,
-        workerName: allUsers.find(u => u.id === primaryWorkerId)?.name || currentUser.name
+        workerId: '',
+        workerName: ''
       };
       return [...updatedPrev, newPart];
     });
@@ -809,7 +806,7 @@ export const SiteFormModal: React.FC<SiteFormModalProps> = ({
                       <div>
                         <label className="text-[10px] text-slate-500 font-semibold block">施工担当者</label>
                         <select
-                          value={part.workerId || primaryWorkerId}
+                          value={part.workerId || ''}
                           onChange={(e) => {
                             const u = allUsers.find(x => x.id === e.target.value);
                             handleUpdatePart(index, {
@@ -819,6 +816,7 @@ export const SiteFormModal: React.FC<SiteFormModalProps> = ({
                           }}
                           className="w-full px-2 py-1 bg-white border border-slate-300 rounded text-[11px]"
                         >
+                          <option value="">未割当</option>
                           {allUsers.map(u => (
                             <option key={u.id} value={u.id}>{u.name}</option>
                           ))}

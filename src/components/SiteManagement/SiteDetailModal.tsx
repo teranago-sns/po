@@ -15,7 +15,7 @@ import { FilePreviewModal } from '../FilePreviewModal';
 import { ConfirmModal, ConfirmModalState } from '../ConfirmModal';
 import { EventModal } from '../EventModal';
 import { RecurrenceActionScope } from '../RecurrenceActionModal';
-import { getFittingLabel, cleanPartName, expandExternalSitePayload, mergeInventorySyncWithSite, deriveInventoryPartStatus, normalizeExternalDate, groupSubPartsByFitting, normalizeFittingKey, SubPartFittingGroup, SITE_CODE_PATTERN, extractMatchingExternalSitePayload } from '../../utils/siteUtils';
+import { getFittingLabel, cleanPartName, expandExternalSitePayload, mergeInventorySyncWithSite, deriveInventoryPartStatus, normalizeExternalDate, groupSubPartsByFitting, normalizeFittingKey, SubPartFittingGroup, SITE_CODE_PATTERN, extractMatchingExternalSitePayload, getSiteLinkedEvents, deriveSiteStatusFromSchedules } from '../../utils/siteUtils';
 import { uploadFile, resolveFileUrl } from '../../utils/fileUpload';
 import { SiteDashboardTab } from './SiteDashboardTab';
 import { SiteSelfInspectionTab } from './SiteSelfInspectionTab';
@@ -217,22 +217,23 @@ export const SiteDetailModal: React.FC<SiteDetailModalProps> = ({
   const siteEvents = useMemo(() => {
     const allEvts = (events && events.length > 0) ? events : fetchedEvents;
     if (!currentSite) return [];
-    const siteCodeNorm = (currentSite.siteCode || '').trim().toLowerCase();
-    const siteNameNorm = (currentSite.siteName || '').trim();
-
-    return allEvts.filter(e => {
-      // 1. siteId で完全一致
-      if (e.siteId && e.siteId === currentSite.id) return true;
-      // 2. siteCode で完全一致
-      if (e.siteCode && siteCodeNorm && e.siteCode.trim().toLowerCase() === siteCodeNorm) return true;
-      // 3. 工事タイプでタイトル内に現場コードや現場名が含まれる場合
-      if (e.type === 'construction') {
-        if (siteCodeNorm && e.title.toLowerCase().includes(siteCodeNorm)) return true;
-        if (siteNameNorm && e.title.includes(siteNameNorm)) return true;
-      }
-      return false;
-    }).sort((a, b) => new Date(a.start).getTime() - new Date(b.start).getTime());
+    return getSiteLinkedEvents(currentSite, allEvts);
   }, [events, fetchedEvents, currentSite]);
+
+  // 施工スケジュール登録状況・乗り込み日時(JST)から算出される有効ステータス
+  const effectiveStatus: SiteStatus = useMemo(() => {
+    if (!currentSite) return 'not_started';
+    return deriveSiteStatusFromSchedules(currentSite, siteEvents);
+  }, [currentSite, siteEvents]);
+
+  const effectiveSite: Site | null = useMemo(() => {
+    if (!currentSite) return null;
+    return effectiveStatus === currentSite.status
+      ? currentSite
+      : { ...currentSite, status: effectiveStatus };
+  }, [currentSite, effectiveStatus]);
+
+  const lastAutoSyncedStatusKeyRef = React.useRef<string>('');
   const [isEditingInfo, setIsEditingInfo] = useState(false);
   const [isSaving, setIsSaving] = useState(false);
   const [saveError, setSaveError] = useState<string | null>(null);
@@ -472,6 +473,26 @@ export const SiteDetailModal: React.FC<SiteDetailModalProps> = ({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [isOpen, site]);
 
+  // 施工スケジュールの有無・乗り込み日時(JST)により有効ステータスが変化した場合、DBへ自動同期
+  useEffect(() => {
+    if (!isOpen || !currentSite) return;
+    if (currentSite.status === 'completed' || currentSite.status === 'on_hold') return;
+    if (effectiveStatus === currentSite.status) return;
+    if (siteEvents.length === 0 && currentSite.status !== 'scheduled') return;
+
+    const syncKey = `${currentSite.id}:${currentSite.status}->${effectiveStatus}:${siteEvents.length}`;
+    if (lastAutoSyncedStatusKeyRef.current === syncKey) return;
+    lastAutoSyncedStatusKeyRef.current = syncKey;
+
+    const nextSite: Site = { ...currentSite, status: effectiveStatus };
+    setCurrentSite(nextSite);
+    if (!isEditingInfo) {
+      setInfoForm((prev) => ({ ...prev, status: effectiveStatus }));
+    }
+    saveSiteChanges(nextSite);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [isOpen, currentSite?.id, currentSite?.status, effectiveStatus, siteEvents.length]);
+
   // 現場詳細情報の編集中に新規・未同期の現場コードが正しい形式で入力された場合、在庫DBで同じコードを自動照合
   useEffect(() => {
     if (!isOpen || !isEditingInfo || !currentSite) {
@@ -507,8 +528,6 @@ export const SiteDetailModal: React.FC<SiteDetailModalProps> = ({
         }
         const json = await res.json();
         const matched = extractMatchingExternalSitePayload(json, upperCode, {
-          primaryWorkerId: currentSite.primaryWorkerId,
-          primaryWorkerName: currentSite.primaryWorkerName,
           defaultConstructionDate: currentSite.constructionDate || currentSite.startDate || '',
         });
 
@@ -670,20 +689,30 @@ export const SiteDetailModal: React.FC<SiteDetailModalProps> = ({
           ? `現行の現場名「${syncResult.updatedSite.siteName}」を維持して連携しました`
           : '';
 
+    const hasActualStatusChange =
+      syncResult.changedMainStatusesCount > 0 || syncResult.changedSubStatusesCount > 0;
+    const hasPartImportOrReplace =
+      syncResult.importedMainPartsCount > 0 ||
+      syncResult.addedMainPartsCount > 0 ||
+      syncResult.replacedMainPartsCount > 0;
+
     if (syncResult.hasChanges) {
       setCurrentSite(syncResult.updatedSite);
       setInfoForm(syncResult.updatedSite);
       setInventoryCodeInput(linkedCode);
       await saveSiteChanges(syncResult.updatedSite);
-      setSyncNotice({
-        type: 'success',
-        message: chosenNameNote
-          ? `在庫データで現場コード「${linkedCode}」を検出し、${chosenNameNote}（${syncResult.summaryMessage || `主要部品 ${syncResult.updatedSite.mainParts.length}台 / 付属部品 ${syncResult.subParts.length}件`}）。`
-          : options?.autoLinkIfUnsynced
-            ? `在庫データで同じ現場コード「${linkedCode}」を検出したため自動連携しました（${syncResult.summaryMessage || `主要部品 ${syncResult.updatedSite.mainParts.length}台 / 付属部品 ${syncResult.subParts.length}件`}）。`
-            : (syncResult.summaryMessage || `現場コード「${linkedCode}」の在庫情報・入出庫ステータスを最新化しました。`),
-        timestamp: nowTimeJst,
-      });
+      // ステータス変更や部品新規取込/置換・初回自動連携がある場合のみ通知バナーを表示
+      if (hasActualStatusChange || hasPartImportOrReplace || Boolean(chosenNameNote) || Boolean(options?.autoLinkIfUnsynced)) {
+        setSyncNotice({
+          type: 'success',
+          message: chosenNameNote
+            ? `在庫データで現場コード「${linkedCode}」を検出し、${chosenNameNote}（${syncResult.summaryMessage || `主要部品 ${syncResult.updatedSite.mainParts.length}台 / 付属部品 ${syncResult.subParts.length}件`}）。`
+            : options?.autoLinkIfUnsynced
+              ? `在庫データで同じ現場コード「${linkedCode}」を検出したため自動連携しました（${syncResult.summaryMessage || `主要部品 ${syncResult.updatedSite.mainParts.length}台 / 付属部品 ${syncResult.subParts.length}件`}）。`
+              : (syncResult.summaryMessage || `現場コード「${linkedCode}」の入出庫ステータスを最新化しました。`),
+          timestamp: nowTimeJst,
+        });
+      }
     } else if (chosenNameNote) {
       setSyncNotice({
         type: 'success',
@@ -696,7 +725,7 @@ export const SiteDetailModal: React.FC<SiteDetailModalProps> = ({
         message: `在庫データで同じ現場コード「${linkedCode}」を検出し、自動連携しました。`,
         timestamp: nowTimeJst,
       });
-    } else if (options?.manual || !options?.silentIfNoChange) {
+    } else if (options?.manual && !options?.silentIfNoChange) {
       setSyncNotice({
         type: 'info',
         message: `在庫DBを確認しました（現場コード「${linkedCode}」の入庫日・出庫日・進捗は最新です）。`,
@@ -733,8 +762,6 @@ export const SiteDetailModal: React.FC<SiteDetailModalProps> = ({
 
     try {
       const expandOpts = {
-        primaryWorkerId: targetSite.primaryWorkerId,
-        primaryWorkerName: targetSite.primaryWorkerName,
         defaultConstructionDate: targetSite.constructionDate || targetSite.startDate || '',
       };
 
@@ -975,13 +1002,11 @@ export const SiteDetailModal: React.FC<SiteDetailModalProps> = ({
       return p;
     });
 
-    // 部品すべてが施工済なら全体ステータスも完了に近づける（部品0件時は完了扱いにしない）
+    // 部品すべてが施工済なら全体ステータスを完了にする（入出庫だけでは未着手から施工中へ自動昇格させない）
     const allConstructed = newMainParts.length > 0 && newMainParts.every(p => p.status === 'constructed' || p.status === 'inspected');
     const newSiteStatus: SiteStatus = allConstructed
       ? 'completed'
-      : (newMainParts.some(p => p.status !== 'waiting_stock') && currentSite.status === 'not_started'
-          ? 'in_progress'
-          : currentSite.status);
+      : currentSite.status;
 
     const updated = {
       ...currentSite,
@@ -1239,17 +1264,19 @@ export const SiteDetailModal: React.FC<SiteDetailModalProps> = ({
           <div className="flex items-center gap-2">
             {/* ステータスバッジ切り替え */}
             <select
-              value={currentSite.status}
+              value={effectiveStatus}
               onChange={(e) => handleUpdateStatus(e.target.value as SiteStatus)}
               className={`text-xs font-bold px-3 py-1.5 rounded-lg border cursor-pointer ${
-                currentSite.status === 'completed' ? 'bg-emerald-50 text-emerald-700 border-emerald-300' :
-                currentSite.status === 'in_progress' ? 'bg-blue-50 text-blue-700 border-blue-300' :
-                currentSite.status === 'on_hold' ? 'bg-rose-50 text-rose-700 border-rose-300' :
+                effectiveStatus === 'completed' ? 'bg-emerald-50 text-emerald-700 border-emerald-300' :
+                effectiveStatus === 'in_progress' ? 'bg-blue-50 text-blue-700 border-blue-300' :
+                effectiveStatus === 'scheduled' ? 'bg-amber-50 text-amber-800 border-amber-300' :
+                effectiveStatus === 'on_hold' ? 'bg-rose-50 text-rose-700 border-rose-300' :
                 'bg-slate-100 text-slate-700 border-slate-300'
               }`}
             >
               <option value="not_started">未着手</option>
-              <option value="in_progress">施工進行中</option>
+              <option value="scheduled">予定済</option>
+              <option value="in_progress">施工中</option>
               <option value="completed">全施工完了</option>
               <option value="on_hold">保留</option>
             </select>
@@ -1735,7 +1762,7 @@ export const SiteDetailModal: React.FC<SiteDetailModalProps> = ({
                               <div className="flex items-center gap-1 bg-slate-50 border border-slate-200 px-2 py-1 rounded">
                                 <span className="text-[10px] text-slate-500 font-semibold">担当:</span>
                                 <select
-                                  value={part.workerId || currentSite.primaryWorkerId || ''}
+                                  value={part.workerId || ''}
                                   onChange={(e) => {
                                     const u = allUsers.find(x => x.id === e.target.value);
                                     handleUpdatePart(part.id, {
@@ -2445,7 +2472,7 @@ export const SiteDetailModal: React.FC<SiteDetailModalProps> = ({
           {/* TAB 1: ダッシュボード（現場詳細・写真・図面・施工担当・直近コメント） */}
           {activeTab === 'info' && (
             <SiteDashboardTab
-              currentSite={currentSite}
+              currentSite={effectiveSite || currentSite}
               allUsers={allUsers}
               siteEvents={siteEvents}
               drawings={getSiteDrawingList(currentSite)}
@@ -2492,7 +2519,7 @@ export const SiteDetailModal: React.FC<SiteDetailModalProps> = ({
           {/* TAB 5: 入力（現場詳細・2.起動センサー・4.CRM連携） */}
           {activeTab === 'input' && (
             <SiteInputTab
-              currentSite={currentSite}
+              currentSite={effectiveSite || currentSite}
               allUsers={allUsers}
               isEditingInfo={isEditingInfo}
               infoForm={infoForm}
