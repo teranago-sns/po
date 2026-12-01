@@ -129,6 +129,7 @@ export default function DocumentManager({
   const [verFiles, setVerFiles] = useState<File[]>([]);
   const [isSubmittingVer, setIsSubmittingVer] = useState(false);
   const [isVerDragActive, setIsVerDragActive] = useState(false);
+  const [deletingVersionNumber, setDeletingVersionNumber] = useState<number | null>(null);
 
   const fileInputRef = useRef<HTMLInputElement>(null);
   const verFileInputRef = useRef<HTMLInputElement>(null);
@@ -576,6 +577,61 @@ export default function DocumentManager({
           fetchFoldersAndItems();
         } catch (err: any) {
           alert(err.message || '削除に失敗しました');
+        }
+      }
+    });
+  };
+
+  // ------------------------------------------
+  // 特定バージョンの削除
+  // ------------------------------------------
+  const handleDeleteVersion = (item: DocumentItem, versionNumber: number, isLatest: boolean) => {
+    if ((item.versions || []).length <= 1) {
+      setConfirmModal({
+        isOpen: true,
+        title: '削除できません',
+        message: 'この版が唯一のバージョンであるため削除できません。文書ごと削除する場合は画面下部の「文書を削除」をご利用ください。',
+        confirmText: '閉じる',
+        type: 'warning'
+      });
+      return;
+    }
+
+    setConfirmModal({
+      isOpen: true,
+      title: `第 ${versionNumber} 版の削除`,
+      message: isLatest
+        ? `文書「${item.title}」の最新版（第 ${versionNumber} 版）を削除しますか？\n削除すると、1つ前の版が最新版になります。この版に添付されたファイルも削除され、元に戻せません。`
+        : `文書「${item.title}」の第 ${versionNumber} 版を削除しますか？\nこの版に添付されたファイルも削除され、元に戻せません。`,
+      confirmText: '削除する',
+      cancelText: 'キャンセル',
+      type: 'danger',
+      onConfirm: async () => {
+        setDeletingVersionNumber(versionNumber);
+        try {
+          const res = await fetch(`${API_BASE_URL}/documents/items/${item.id}/versions/${versionNumber}`, {
+            method: 'DELETE'
+          });
+          const data = await res.json().catch(() => ({}));
+          if (!res.ok) {
+            throw new Error(data.error || 'バージョンの削除に失敗しました');
+          }
+          if (data.item) {
+            setItems(prev => prev.map(it => (it.id === item.id ? data.item : it)));
+            setSelectedItemForHistory(prev => (prev && prev.id === item.id ? data.item : prev));
+          } else {
+            await fetchFoldersAndItems();
+          }
+        } catch (err: any) {
+          setConfirmModal({
+            isOpen: true,
+            title: '削除エラー',
+            message: err.message || 'バージョンの削除に失敗しました',
+            confirmText: '閉じる',
+            type: 'danger'
+          });
+        } finally {
+          setDeletingVersionNumber(null);
         }
       }
     });
@@ -1922,6 +1978,12 @@ export default function DocumentManager({
                 <div className="space-y-3">
                   {(selectedItemForHistory.versions || []).slice().reverse().map((ver, idx) => {
                     const isLatest = idx === 0;
+                    const totalVersions = (selectedItemForHistory.versions || []).length;
+                    const canDeleteThisVersion =
+                      totalVersions > 1 &&
+                      (isAdmin ||
+                        selectedItemForHistory.createdById === currentUser?.id ||
+                        ver.uploadedById === currentUser?.id);
                     return (
                       <div
                         key={ver.versionNumber}
@@ -1946,9 +2008,27 @@ export default function DocumentManager({
                               {ver.uploadedByName}
                             </span>
                           </div>
-                          <div className="text-[11px] text-slate-400 flex items-center gap-1">
-                            <Clock className="w-3.5 h-3.5" />
-                            <span>{ver.uploadedAt ? new Date(ver.uploadedAt).toLocaleString('ja-JP') : '-'}</span>
+                          <div className="flex items-center gap-2">
+                            <div className="text-[11px] text-slate-400 flex items-center gap-1">
+                              <Clock className="w-3.5 h-3.5" />
+                              <span>{ver.uploadedAt ? new Date(ver.uploadedAt).toLocaleString('ja-JP') : '-'}</span>
+                            </div>
+                            {canDeleteThisVersion && (
+                              <button
+                                type="button"
+                                onClick={() => handleDeleteVersion(selectedItemForHistory, ver.versionNumber, isLatest)}
+                                disabled={deletingVersionNumber === ver.versionNumber}
+                                className="px-2 py-1 text-[11px] font-bold text-rose-600 hover:text-rose-700 hover:bg-rose-50 border border-transparent hover:border-rose-200 rounded-lg transition-colors flex items-center gap-1 cursor-pointer disabled:opacity-50 whitespace-nowrap"
+                                title={`第 ${ver.versionNumber} 版を削除`}
+                              >
+                                {deletingVersionNumber === ver.versionNumber ? (
+                                  <RefreshCw className="w-3 h-3 animate-spin" />
+                                ) : (
+                                  <Trash2 className="w-3 h-3" />
+                                )}
+                                <span>削除</span>
+                              </button>
+                            )}
                           </div>
                         </div>
 

@@ -2,7 +2,7 @@
  * routes/documents.js
  * 寺岡オートドアSNS / 寺子屋SNS 文書管理・フォルダ機能モジュール (Express & MS SQL Server & JSON Fallback)
  * 
- * 最終更新: 2026年10月28日 (エンドポイント衝突解消・/documents/file/及び/download/:fileId?inline=1インライン配信・GitHub Pages対応iframe CSP設定)
+ * 最終更新: 2026年12月1日 (新バージョン登録APIのレスポンス生成時 updatedById 未定義バグ修正・特定バージョン削除 API DELETE /items/:id/versions/:versionNumber 追加・権限検証＆未参照ファイル実体削除対応)
  */
 import { Router } from 'express';
 import multer from 'multer';
@@ -693,6 +693,9 @@ router.post(['/items/:id/versions', '/documents/items/:id/versions'], uploadDocu
       return res.status(400).json({ error: '新バージョン用の添付ファイルを1点以上選択してください。' });
     }
 
+    const updatedById = String(req.authUser?.id || uploadedById || 'unknown');
+    const updatedByName = String(req.authUser?.name || uploadedByName || 'ユーザー');
+
     const nowIso = new Date().toISOString();
     const attachedFiles = rawFiles.map(f => {
       let origName = f.originalname;
@@ -717,13 +720,15 @@ router.post(['/items/:id/versions', '/documents/items/:id/versions'], uploadDocu
 
       const item = findRes.recordset[0];
       const versions = safeParseJSON(item.versionsJson, []);
-      const nextVersionNumber = versions.length > 0 ? (versions[versions.length - 1].versionNumber + 1) : 1;
+      const nextVersionNumber = versions.length > 0
+        ? (Math.max(...versions.map(v => Number(v.versionNumber) || 0)) + 1)
+        : 1;
 
       const newVer = {
         versionNumber: nextVersionNumber,
         uploadedAt: nowIso,
-        uploadedById: uploadedById || 'unknown',
-        uploadedByName: uploadedByName || 'ユーザー',
+        uploadedById: updatedById,
+        uploadedByName: updatedByName,
         changeNote: changeNote.trim() || `第${nextVersionNumber}版 更新`,
         files: attachedFiles
       };
@@ -731,8 +736,8 @@ router.post(['/items/:id/versions', '/documents/items/:id/versions'], uploadDocu
 
       await pool.request()
         .input('id', id)
-        .input('updatedById', uploadedById || 'unknown')
-        .input('updatedByName', uploadedByName || 'ユーザー')
+        .input('updatedById', updatedById)
+        .input('updatedByName', updatedByName)
         .input('updatedAt', nowIso)
         .input('versionsJson', JSON.stringify(versions))
         .query(`
@@ -761,13 +766,15 @@ router.post(['/items/:id/versions', '/documents/items/:id/versions'], uploadDocu
 
       const item = local.items[idx];
       const versions = item.versions || [];
-      const nextVersionNumber = versions.length > 0 ? (versions[versions.length - 1].versionNumber + 1) : 1;
+      const nextVersionNumber = versions.length > 0
+        ? (Math.max(...versions.map(v => Number(v.versionNumber) || 0)) + 1)
+        : 1;
 
       const newVer = {
         versionNumber: nextVersionNumber,
         uploadedAt: nowIso,
-        uploadedById: uploadedById || 'unknown',
-        uploadedByName: uploadedByName || 'ユーザー',
+        uploadedById: updatedById,
+        uploadedByName: updatedByName,
         changeNote: changeNote.trim() || `第${nextVersionNumber}版 更新`,
         files: attachedFiles
       };
@@ -775,8 +782,8 @@ router.post(['/items/:id/versions', '/documents/items/:id/versions'], uploadDocu
 
       local.items[idx] = {
         ...item,
-        updatedById: uploadedById || 'unknown',
-        updatedByName: uploadedByName || 'ユーザー',
+        updatedById,
+        updatedByName,
         updatedAt: nowIso,
         versions,
         latestVersionNumber: nextVersionNumber,
@@ -866,6 +873,166 @@ router.delete(['/items/:id', '/documents/items/:id'], async (req, res) => {
     res.json({ success: true });
   } catch (err) {
     console.error('[Documents Item Delete Error]:', err);
+    res.status(500).json({ error: err.message });
+  }
+});
+
+// ==========================================
+// 9-2. 特定バージョン削除 API (版単位の削除・ファイル実体削除)
+// 対応URL: /items/:id/versions/:versionNumber, /documents/items/:id/versions/:versionNumber
+// ==========================================
+router.delete(['/items/:id/versions/:versionNumber', '/documents/items/:id/versions/:versionNumber'], async (req, res) => {
+  try {
+    if (!req.authUser) {
+      return res.status(401).json({ error: '認証が必要です。再度ログインしてください。', code: 'UNAUTHORIZED' });
+    }
+
+    const { id, versionNumber } = req.params;
+    const targetVersionNum = Number(versionNumber);
+    if (!Number.isInteger(targetVersionNum) || targetVersionNum <= 0) {
+      return res.status(400).json({ error: '有効なバージョン番号を指定してください。' });
+    }
+
+    const authUserId = String(req.authUser.id || '');
+    const authIsAdmin = Boolean(req.authUser.isAdmin);
+    const resolvedBaseDir = path.resolve(documentsDir);
+
+    const removeUnreferencedVersionFiles = (targetVersion, remainingVersions) => {
+      const stillReferencedPaths = new Set();
+      for (const v of remainingVersions) {
+        for (const f of (v.files || [])) {
+          if (f.storagePath) stillReferencedPaths.add(String(f.storagePath));
+        }
+      }
+      for (const f of (targetVersion.files || [])) {
+        if (f.storagePath && !stillReferencedPaths.has(String(f.storagePath))) {
+          const safeFileName = path.basename(String(f.storagePath));
+          const targetPath = path.resolve(resolvedBaseDir, safeFileName);
+          if (targetPath.startsWith(resolvedBaseDir + path.sep) && fs.existsSync(targetPath)) {
+            try {
+              fs.unlinkSync(targetPath);
+            } catch (unlinkErr) {
+              console.warn('[Documents Version File Unlink Warning]:', unlinkErr.message);
+            }
+          }
+        }
+      }
+    };
+
+    const pool = await getPool();
+    if (pool) {
+      await ensureDocumentsSchema(pool);
+      const findRes = await pool.request().input('id', id).query(`SELECT * FROM dbo.DocumentItems WHERE id = @id`);
+      if (!findRes.recordset || findRes.recordset.length === 0) {
+        return res.status(404).json({ error: '対象の文書が見つかりません。' });
+      }
+
+      const item = findRes.recordset[0];
+      const versions = safeParseJSON(item.versionsJson, []);
+      const targetVersion = versions.find(v => Number(v.versionNumber) === targetVersionNum);
+      if (!targetVersion) {
+        return res.status(404).json({ error: '指定されたバージョンが見つかりません。' });
+      }
+
+      const canDeleteVersion =
+        authIsAdmin ||
+        String(item.createdById || '') === authUserId ||
+        String(targetVersion.uploadedById || '') === authUserId;
+      if (!canDeleteVersion) {
+        return res.status(403).json({ error: 'このバージョンを削除する権限がありません。' });
+      }
+
+      if (versions.length <= 1) {
+        return res.status(400).json({ error: '最後の1版は削除できません。文書自体を削除する場合は「文書を削除」をご利用ください。' });
+      }
+
+      const remainingVersions = versions.filter(v => Number(v.versionNumber) !== targetVersionNum);
+      const latestVer = remainingVersions[remainingVersions.length - 1] || null;
+      const updatedById = latestVer?.uploadedById || item.updatedById;
+      const updatedByName = latestVer?.uploadedByName || item.updatedByName;
+      const updatedAt = latestVer?.uploadedAt || item.updatedAt;
+
+      await pool.request()
+        .input('id', id)
+        .input('updatedById', updatedById)
+        .input('updatedByName', updatedByName)
+        .input('updatedAt', updatedAt)
+        .input('versionsJson', JSON.stringify(remainingVersions))
+        .query(`
+          UPDATE dbo.DocumentItems
+          SET updatedById = @updatedById, updatedByName = @updatedByName, updatedAt = @updatedAt, versionsJson = @versionsJson
+          WHERE id = @id
+        `);
+
+      removeUnreferencedVersionFiles(targetVersion, remainingVersions);
+
+      const updatedItem = {
+        id: item.id,
+        folderId: item.folderId,
+        title: item.title,
+        description: item.description || '',
+        createdById: item.createdById,
+        createdByName: item.createdByName,
+        createdAt: item.createdAt,
+        updatedById,
+        updatedByName,
+        updatedAt,
+        downloadCount: item.downloadCount || 0,
+        versions: remainingVersions,
+        latestVersionNumber: latestVer ? latestVer.versionNumber : 1,
+        latestFiles: latestVer ? latestVer.files : []
+      };
+
+      return res.json({ success: true, item: updatedItem });
+    } else {
+      const local = loadLocalDocumentsData();
+      const idx = local.items.findIndex(it => it.id === id);
+      if (idx < 0) {
+        return res.status(404).json({ error: '対象の文書が見つかりません。' });
+      }
+
+      const item = local.items[idx];
+      const versions = item.versions || [];
+      const targetVersion = versions.find(v => Number(v.versionNumber) === targetVersionNum);
+      if (!targetVersion) {
+        return res.status(404).json({ error: '指定されたバージョンが見つかりません。' });
+      }
+
+      const canDeleteVersion =
+        authIsAdmin ||
+        String(item.createdById || '') === authUserId ||
+        String(targetVersion.uploadedById || '') === authUserId;
+      if (!canDeleteVersion) {
+        return res.status(403).json({ error: 'このバージョンを削除する権限がありません。' });
+      }
+
+      if (versions.length <= 1) {
+        return res.status(400).json({ error: '最後の1版は削除できません。文書自体を削除する場合は「文書を削除」をご利用ください。' });
+      }
+
+      const remainingVersions = versions.filter(v => Number(v.versionNumber) !== targetVersionNum);
+      const latestVer = remainingVersions[remainingVersions.length - 1] || null;
+      const updatedById = latestVer?.uploadedById || item.updatedById;
+      const updatedByName = latestVer?.uploadedByName || item.updatedByName;
+      const updatedAt = latestVer?.uploadedAt || item.updatedAt;
+
+      local.items[idx] = {
+        ...item,
+        updatedById,
+        updatedByName,
+        updatedAt,
+        versions: remainingVersions,
+        latestVersionNumber: latestVer ? latestVer.versionNumber : 1,
+        latestFiles: latestVer ? latestVer.files : []
+      };
+      saveLocalDocumentsData(local);
+
+      removeUnreferencedVersionFiles(targetVersion, remainingVersions);
+
+      return res.json({ success: true, item: local.items[idx] });
+    }
+  } catch (err) {
+    console.error('[Documents Version Delete Error]:', err);
     res.status(500).json({ error: err.message });
   }
 });

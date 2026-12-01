@@ -4,10 +4,10 @@
  * その日の何番目のバージョンかを示すデイリー番号 (#1, #2, ...) を更新してください。
  */
 export const APP_VERSION = {
-  version: '2026.12.01.1',
+  version: '2026.12.01.2',
   date: '2026-12-01',
-  releaseNumber: 1,
+  releaseNumber: 2,
   timeZone: 'Asia/Tokyo (JST)',
-  display: 'v2026.12.01 #1 (JST)',
-  description: '文書管理の新バージョン登録モーダルでファイルのドラッグ＆ドロップ添付に対応'
+  display: 'v2026.12.01 #2 (JST)',
+  description: '文書管理の改定履歴から特定の版（バージョン）を個別に削除できる機能を追加'
 } as const;
