@@ -19,6 +19,7 @@ export interface SiteMainPart {
   workerId?: string;         // 担当施工者ID
   workerName?: string;       // 担当施工者名
   status: PartStatus;        // 状況
+  sourceSiteCode?: string;   // 取得元の現場コード（複数コード連携時の識別用）
   note?: string;             // 備考
 }
 
@@ -33,6 +34,7 @@ export interface SiteSubPart {
   unit: string;
   inStockDate?: string;
   outStockDate?: string;
+  sourceSiteCode?: string;   // 取得元の現場コード（複数コード連携時の識別用）
   note?: string;
 }
 
@@ -57,7 +59,8 @@ export interface SiteAttachment {
 
 export interface Site {
   id: string;
-  siteCode: string;          // 現場コード (例: NHQ136A / 先行登録時は未定・空欄可)
+  siteCode: string;          // 代表現場コード（1つ目 / 先行登録時は未定・空欄可）
+  siteCodes?: string[];      // 紐づく全現場コード一覧（先頭が代表コード）
   siteName: string;          // 現場名
   egCount: number;           // EG台数
   customerName?: string;     // 取引先・元請

@@ -13,6 +13,7 @@ import { ConfirmModal } from './ConfirmModal';
 import { UrlPastePopup, useUrlPasteHandler } from './common/UrlPastePopup';
 import { MemberSelector } from './MemberSelector';
 import { resolveOffice, resolveOfficeName, resolveDivision, resolveDivisionName } from '../utils/masterResolver';
+import { getSiteCodes, getPrimarySiteCode, siteHasCode } from '../utils/siteUtils';
 
 export interface EventModalProps {
   isOpen: boolean;
@@ -411,12 +412,12 @@ export function EventModal({
         // 現場情報の初期化（defaultSite 指定時は自動で現場連携・乗り込み区分をプリセット）
         if (defaultSite) {
           setSelectedSiteId(defaultSite.id);
-          setSelectedSiteCode(defaultSite.siteCode || null);
+          setSelectedSiteCode(getPrimarySiteCode(defaultSite) || null);
           setSelectedSiteName(defaultSite.siteName);
           const hasExistingSiteEvents = (allEvents || []).some(
             ev =>
               (ev.siteId && String(ev.siteId) === String(defaultSite.id)) ||
-              (defaultSite.siteCode && ev.siteCode && ev.siteCode.trim().toLowerCase() === defaultSite.siteCode.trim().toLowerCase())
+              siteHasCode(defaultSite, ev.siteCode)
           );
           setConstructionPhase(defaultSite.status === 'in_progress' || hasExistingSiteEvents ? 'remaining' : 'new');
         } else {
@@ -603,11 +604,11 @@ export function EventModal({
       // 2. 検索キーワードフィルター
       if (siteSearchQuery.trim()) {
         const q = siteSearchQuery.toLowerCase();
-        const code = (site.siteCode || '').toLowerCase();
+        const matchCode = getSiteCodes(site).some(c => c.toLowerCase().includes(q));
         const name = (site.siteName || '').toLowerCase();
         const customer = (site.customerName || '').toLowerCase();
         const addr = (site.address || '').toLowerCase();
-        return code.includes(q) || name.includes(q) || customer.includes(q) || addr.includes(q);
+        return matchCode || name.includes(q) || customer.includes(q) || addr.includes(q);
       }
       return true;
     });
@@ -709,7 +710,7 @@ export function EventModal({
   // 現場選択ハンドラー
   const handleSelectSite = (site: Site) => {
     setSelectedSiteId(site.id);
-    setSelectedSiteCode(site.siteCode);
+    setSelectedSiteCode(getPrimarySiteCode(site) || null);
     setSelectedSiteName(site.siteName);
     setType('construction');
 
@@ -718,7 +719,7 @@ export function EventModal({
 
     // 乗り込み区分（新規・残・出庫有）の自動判定
     const hasExistingEvents = (allEvents || []).some(
-      ev => (ev.siteId === site.id || ev.siteCode === site.siteCode) && ev.id !== editingEvent?.id
+      ev => (ev.siteId === site.id || siteHasCode(site, ev.siteCode)) && ev.id !== editingEvent?.id
     );
 
     let initialPhase: ConstructionPhase = 'new';
@@ -1123,10 +1124,19 @@ export function EventModal({
               {selectedSite ? (
                 <div className="bg-white border border-amber-200 rounded-lg p-2.5 flex items-center justify-between gap-2 shadow-2xs">
                   <div className="min-w-0">
-                    <div className="flex items-center gap-2">
-                      <span className="text-[10px] font-black bg-slate-100 text-slate-700 px-1.5 py-0.5 rounded border border-slate-200">
-                        {selectedSite.siteCode}
-                      </span>
+                    <div className="flex items-center gap-1.5 flex-wrap">
+                      {(() => {
+                        const codes = getSiteCodes(selectedSite);
+                        if (codes.length === 0) return null;
+                        return (
+                          <span
+                            className="text-[10px] font-mono font-black bg-slate-100 text-slate-700 px-1.5 py-0.5 rounded border border-slate-200 whitespace-nowrap"
+                            title={codes.join(', ')}
+                          >
+                            {codes[0]}{codes.length > 1 ? ` 他${codes.length - 1}件` : ''}
+                          </span>
+                        );
+                      })()}
                       <strong className="text-xs font-bold text-slate-900 truncate">
                         {selectedSite.siteName}
                       </strong>
@@ -2005,9 +2015,18 @@ export function EventModal({
                     >
                       <div className="min-w-0 space-y-1">
                         <div className="flex items-center gap-1.5 flex-wrap">
-                          <span className="text-[10px] font-black bg-slate-100 text-slate-700 px-1.5 py-0.5 rounded border border-slate-200">
-                            {site.siteCode}
-                          </span>
+                          {(() => {
+                            const codes = getSiteCodes(site);
+                            if (codes.length === 0) return null;
+                            return (
+                              <span
+                                className="text-[10px] font-mono font-black bg-slate-100 text-slate-700 px-1.5 py-0.5 rounded border border-slate-200 whitespace-nowrap"
+                                title={codes.join(', ')}
+                              >
+                                {codes[0]}{codes.length > 1 ? ` +${codes.length - 1}` : ''}
+                              </span>
+                            );
+                          })()}
                           <span className={`text-[10px] font-bold px-1.5 py-0.5 rounded border ${
                             site.status === 'not_started'
                               ? 'bg-emerald-50 text-emerald-700 border-emerald-300'

@@ -4,7 +4,19 @@ import { Site, SiteMainPart, SiteSubPart, ExternalSiteLookupResult } from '../..
 import { User } from '../../types';
 import { API_BASE_URL } from '../../config/api';
 import { normalizeDrawingPath, validateAndResolveDrawingPath } from './SiteDetailModal';
-import { expandExternalSitePayload, deriveInventoryPartStatus, normalizeExternalDate, groupSubPartsByFitting, normalizeFittingKey, getFittingLabel, SubPartFittingGroup } from '../../utils/siteUtils';
+import {
+  expandExternalSitePayload,
+  deriveInventoryPartStatus,
+  normalizeExternalDate,
+  groupSubPartsByFitting,
+  normalizeFittingKey,
+  getFittingLabel,
+  SubPartFittingGroup,
+  normalizeSiteCodeList,
+  buildScopedFittingKey,
+  hasMultipleSourceSiteCodes,
+  SITE_CODE_PATTERN,
+} from '../../utils/siteUtils';
 
 interface SiteFormModalProps {
   isOpen: boolean;
@@ -29,6 +41,9 @@ export const SiteFormModal: React.FC<SiteFormModalProps> = ({
 
   // フォームステート
   const [siteCode, setSiteCode] = useState('');
+  const [additionalSiteCodes, setAdditionalSiteCodes] = useState<string[]>([]);
+  const [newExtraCodeInput, setNewExtraCodeInput] = useState('');
+  const [extraCodeError, setExtraCodeError] = useState<string | null>(null);
   const [siteName, setSiteName] = useState('');
   const [egCount, setEgCount] = useState<number>(1);
   const [customerName, setCustomerName] = useState('');
@@ -50,6 +65,14 @@ export const SiteFormModal: React.FC<SiteFormModalProps> = ({
   // 付属部品 (在庫DBから取得・都度参照用プレビュー)
   const [subPartsPreview, setSubPartsPreview] = useState<SiteSubPart[]>([]);
   const [expandedSubPreviewGroups, setExpandedSubPreviewGroups] = useState<Record<string, boolean>>({});
+  const allFormSiteCodes = useMemo(
+    () => normalizeSiteCodeList([siteCode, ...additionalSiteCodes]),
+    [siteCode, additionalSiteCodes]
+  );
+  const scopeSubByCode = useMemo(
+    () => hasMultipleSourceSiteCodes(mainParts, subPartsPreview),
+    [mainParts, subPartsPreview]
+  );
   const subPartPreviewGroups = useMemo(
     () => groupSubPartsByFitting(subPartsPreview, mainParts),
     [subPartsPreview, mainParts]
@@ -64,14 +87,14 @@ export const SiteFormModal: React.FC<SiteFormModalProps> = ({
     const assignedKeys = new Set<string>();
     mainParts.forEach((mp, idx) => {
       const rawFit = String(mp.fittingNo || '').trim() || getFittingLabel(mp, idx, mainParts.length);
-      const key = normalizeFittingKey(rawFit);
+      const key = buildScopedFittingKey(normalizeFittingKey(rawFit), mp.sourceSiteCode, scopeSubByCode);
       if (key && byKey.has(key) && !assignedKeys.has(key)) {
         assignedKeys.add(key);
         map.set(idx, byKey.get(key)!);
       }
     });
     return map;
-  }, [mainParts, subPartPreviewGroups]);
+  }, [mainParts, subPartPreviewGroups, scopeSubByCode]);
 
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [submitError, setSubmitError] = useState<string | null>(null);
@@ -85,6 +108,9 @@ export const SiteFormModal: React.FC<SiteFormModalProps> = ({
       setSearchError(null);
       setImportNotice(null);
       setSiteCode('');
+      setAdditionalSiteCodes([]);
+      setNewExtraCodeInput('');
+      setExtraCodeError(null);
       setSiteName('');
       setEgCount(1);
       setCustomerName('');
@@ -162,13 +188,13 @@ export const SiteFormModal: React.FC<SiteFormModalProps> = ({
     }
   };
 
-  // 現場コード指定で詳細・部品を取得してフォームに展開（先行入力済みの現場名・図面番号・住所は上書きせず保持）
+  // 現場コード指定で詳細・部品を取得してフォームに展開（2件目以降のコードは追加現場コードとして部品を追記）
   const handleSelectExternalSite = async (item: ExternalSiteLookupResult) => {
     setIsSearching(true);
     setSearchError(null);
     setImportNotice(null);
 
-    const targetCode = (item.code || item.siteCode || '').trim();
+    const targetCode = (item.code || item.siteCode || '').trim().toUpperCase();
 
     try {
       let detailData: any = item;
@@ -188,7 +214,8 @@ export const SiteFormModal: React.FC<SiteFormModalProps> = ({
       }
 
       const expanded = expandExternalSitePayload(detailData, {
-        defaultConstructionDate: constructionDate || startDate || ''
+        defaultConstructionDate: constructionDate || startDate || '',
+        sourceSiteCode: targetCode,
       });
 
       if (expanded.isFallback) {
@@ -196,10 +223,18 @@ export const SiteFormModal: React.FC<SiteFormModalProps> = ({
         return;
       }
 
+      const resolvedCode = (expanded.siteCode || targetCode).trim().toUpperCase();
+      const currentPrimary = siteCode.trim().toUpperCase();
+      const isAddingSecondOrMore = Boolean(currentPrimary && resolvedCode && currentPrimary !== resolvedCode);
+      const isAlreadyInAdditional = additionalSiteCodes.some((c) => c.toLowerCase() === resolvedCode.toLowerCase());
+
       // 先行入力済みの現場名・図面番号・取引先・住所がある場合は保持し、未入力項目を在庫DBで補完
-      if (expanded.siteCode || targetCode) {
-        setSiteCode(expanded.siteCode || targetCode);
+      if (!currentPrimary && resolvedCode) {
+        setSiteCode(resolvedCode);
+      } else if (isAddingSecondOrMore && !isAlreadyInAdditional) {
+        setAdditionalSiteCodes((prev) => normalizeSiteCodeList([...prev, resolvedCode]).filter((c) => c !== currentPrimary));
       }
+
       if (expanded.siteName) {
         setSiteName(prev => prev.trim() ? prev : expanded.siteName);
       }
@@ -212,7 +247,6 @@ export const SiteFormModal: React.FC<SiteFormModalProps> = ({
       if (expanded.orderNo) {
         setOrderNo(prev => prev.trim() ? prev : expanded.orderNo);
       }
-      setEgCount(expanded.egCount > 0 ? expanded.egCount : 1);
 
       if (expanded.startDate) {
         setStartDate(prev => prev || expanded.startDate);
@@ -225,11 +259,34 @@ export const SiteFormModal: React.FC<SiteFormModalProps> = ({
         setDrawingUrl(prev => prev || expanded.drawingUrl);
       }
 
-      setMainParts(expanded.mainParts);
-      setSubPartsPreview(expanded.subParts);
+      if (!currentPrimary) {
+        setMainParts(expanded.mainParts);
+        setSubPartsPreview(expanded.subParts);
+        setEgCount(expanded.egCount > 0 ? expanded.egCount : Math.max(expanded.mainParts.length, 1));
+      } else {
+        // 既存コードの再取込または追加コードの追記: 対象コード由来の部品のみ差し替え/末尾追加し、他コードの部品を保持
+        const targetLower = resolvedCode.toLowerCase();
+        const isPrimaryRefresh = currentPrimary.toLowerCase() === targetLower;
+        const belongsToTarget = (src?: string) => {
+          const s = (src || '').trim().toLowerCase();
+          if (s) return s === targetLower;
+          return isPrimaryRefresh;
+        };
+
+        const retainedMain = mainParts.filter((mp) => !belongsToTarget(mp.sourceSiteCode));
+        const retainedSub = subPartsPreview.filter((sp) => !belongsToTarget(sp.sourceSiteCode));
+        const nextMains = [...retainedMain, ...expanded.mainParts];
+        const nextSubs = [...retainedSub, ...expanded.subParts];
+        setMainParts(nextMains);
+        setSubPartsPreview(nextSubs);
+        setEgCount(Math.max(nextMains.length, 1));
+      }
+
       setSearchResults([]); // 検索リストを閉じる
       setImportNotice(
-        `現場コード「${expanded.siteCode || targetCode}」の在庫情報（主要部品 ${expanded.mainParts.length}台 / 付属部品 ${expanded.subParts.length}件）を取り込みました。`
+        isAddingSecondOrMore && !isAlreadyInAdditional
+          ? `追加現場コード「${resolvedCode}」の在庫情報（主要部品 ${expanded.mainParts.length}台 / 付属部品 ${expanded.subParts.length}件）を追加取り込みしました。`
+          : `現場コード「${resolvedCode}」の在庫情報（主要部品 ${expanded.mainParts.length}台 / 付属部品 ${expanded.subParts.length}件）を取り込みました。`
       );
     } catch (err: any) {
       console.error('Error fetching site detail:', err);
@@ -240,13 +297,57 @@ export const SiteFormModal: React.FC<SiteFormModalProps> = ({
   };
 
   // 入力欄の現場コードから直接在庫情報を取込
-  const handleImportByDirectCode = async () => {
-    const trimmedCode = siteCode.trim();
+  const handleImportByDirectCode = async (overrideCode?: string) => {
+    const trimmedCode = (overrideCode ?? siteCode).trim();
     if (!trimmedCode) {
       setSearchError('在庫を取り込む現場コードを入力してください。');
       return;
     }
     await handleSelectExternalSite({ code: trimmedCode, siteCode: trimmedCode });
+  };
+
+  // 追加現場コード（2件目以降）の手動追加
+  const handleAddExtraSiteCode = () => {
+    const raw = newExtraCodeInput.trim().toUpperCase();
+    if (!raw) return;
+    if (!SITE_CODE_PATTERN.test(raw)) {
+      setExtraCodeError('形式エラー: アルファベット3文字＋数字3文字＋アルファベット1文字（例: NHQ136A）で入力してください。');
+      return;
+    }
+    if (allFormSiteCodes.some((c) => c.toLowerCase() === raw.toLowerCase())) {
+      setExtraCodeError(`現場コード「${raw}」は既に追加されています。`);
+      return;
+    }
+    setExtraCodeError(null);
+    if (!siteCode.trim()) {
+      setSiteCode(raw);
+    } else {
+      setAdditionalSiteCodes((prev) => normalizeSiteCodeList([...prev, raw]));
+    }
+    setNewExtraCodeInput('');
+  };
+
+  // 追加現場コードの削除（該当コード由来の部品も取り消し）
+  const handleRemoveExtraSiteCode = (codeToRemove: string) => {
+    const targetLower = codeToRemove.trim().toLowerCase();
+    setAdditionalSiteCodes((prev) => prev.filter((c) => c.toLowerCase() !== targetLower));
+    setMainParts((prev) => {
+      const next = prev.filter((mp) => (mp.sourceSiteCode || '').trim().toLowerCase() !== targetLower);
+      setEgCount(Math.max(next.length, 1));
+      return next;
+    });
+    setSubPartsPreview((prev) =>
+      prev.filter((sp) => (sp.sourceSiteCode || '').trim().toLowerCase() !== targetLower)
+    );
+  };
+
+  // 追加現場コードを代表コード（1件目）へ昇格
+  const handlePromoteExtraSiteCode = (codeToPromote: string) => {
+    const promoted = codeToPromote.trim().toUpperCase();
+    const prevPrimary = siteCode.trim().toUpperCase();
+    const rest = additionalSiteCodes.filter((c) => c.toLowerCase() !== promoted.toLowerCase());
+    setSiteCode(promoted);
+    setAdditionalSiteCodes(normalizeSiteCodeList([prevPrimary, ...rest]).filter((c) => c !== promoted));
   };
 
   // 主要部品の手動追加
@@ -308,9 +409,11 @@ export const SiteFormModal: React.FC<SiteFormModalProps> = ({
     setSubmitError(null);
 
     const primaryUser = allUsers.find(u => u.id === primaryWorkerId) || currentUser;
+    const finalSiteCodes = normalizeSiteCodeList([siteCode, ...additionalSiteCodes]);
 
     const payload = {
-      siteCode: siteCode.trim(),
+      siteCode: finalSiteCodes[0] || '',
+      siteCodes: finalSiteCodes,
       siteName: siteName.trim(),
       egCount,
       customerName: customerName.trim(),
@@ -438,7 +541,7 @@ export const SiteFormModal: React.FC<SiteFormModalProps> = ({
             {searchResults.length > 0 && (
               <div className="bg-white border border-indigo-200 rounded-lg p-2 max-h-48 overflow-y-auto space-y-1 shadow-sm">
                 <div className="text-[11px] font-bold text-slate-500 px-2 py-1">
-                  該当現場 ({searchResults.length}件) - クリックで反映:
+                  該当現場 ({searchResults.length}件) - {siteCode.trim() ? 'クリックで追加現場コードとして取り込み:' : 'クリックで反映:'}
                 </div>
                 {searchResults.map((res, i) => {
                   const displayCode = res.code || res.siteCode || '';
@@ -501,7 +604,7 @@ export const SiteFormModal: React.FC<SiteFormModalProps> = ({
               <div>
                 <div className="flex items-center justify-between mb-1">
                   <label className="block text-xs font-semibold text-slate-600">
-                    現場コード <span className="text-[10px] font-normal text-slate-400">(空欄可)</span>
+                    現場コード（代表） <span className="text-[10px] font-normal text-slate-400">(空欄可)</span>
                   </label>
                   {siteCode.trim() && (
                     <a
@@ -522,12 +625,12 @@ export const SiteFormModal: React.FC<SiteFormModalProps> = ({
                     value={siteCode}
                     onChange={(e) => setSiteCode(e.target.value)}
                     placeholder="未定時は空欄 (例: NHQ136A)"
-                    className="flex-1 min-w-0 px-3 py-2 bg-slate-50 border border-slate-300 rounded-lg text-sm font-bold text-slate-800 focus:bg-white focus:ring-1 focus:ring-indigo-500"
+                    className="flex-1 min-w-0 px-3 py-2 bg-slate-50 border border-slate-300 rounded-lg text-sm font-mono font-bold text-slate-800 focus:bg-white focus:ring-1 focus:ring-indigo-500"
                   />
                   {siteCode.trim() && (
                     <button
                       type="button"
-                      onClick={handleImportByDirectCode}
+                      onClick={() => handleImportByDirectCode()}
                       disabled={isSearching}
                       className="px-2.5 py-2 bg-indigo-50 hover:bg-indigo-100 text-indigo-700 border border-indigo-200 rounded-lg text-[11px] font-bold whitespace-nowrap flex items-center gap-1 transition-colors cursor-pointer disabled:opacity-50"
                       title="入力した現場コードから在庫DBの部品情報を直接取り込みます"
@@ -551,6 +654,112 @@ export const SiteFormModal: React.FC<SiteFormModalProps> = ({
                   placeholder="例: 寺岡オートドア 本社新館新築工事"
                   className="w-full px-3 py-2 bg-slate-50 border border-slate-300 rounded-lg text-sm font-semibold text-slate-800 focus:bg-white focus:ring-1 focus:ring-indigo-500"
                 />
+              </div>
+
+              {/* 追加現場コード（2件目以降） */}
+              <div className="sm:col-span-3 p-3 bg-slate-50/80 border border-slate-200 rounded-xl space-y-2">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <label className="text-xs font-semibold text-slate-700">
+                    追加現場コード（2件目以降・任意）
+                  </label>
+                  <span className="text-[10px] text-slate-500">
+                    ※ 複数コードがある場合に追加できます。自主検査書・Excel／CSVでは1件目（代表）のみ出力されます。
+                  </span>
+                </div>
+
+                {additionalSiteCodes.length > 0 && (
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    {additionalSiteCodes.map((code) => (
+                      <div
+                        key={code}
+                        className="inline-flex items-center gap-1.5 px-2 py-1 bg-white border border-indigo-200 rounded-lg text-xs"
+                      >
+                        <a
+                          href={`https://sql.teranago.synology.me/genba?code=${encodeURIComponent(code)}`}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="font-mono font-bold text-indigo-700 hover:underline inline-flex items-center gap-0.5"
+                          title={`現場コード「${code}」の外部データを確認`}
+                        >
+                          <span>{code}</span>
+                          <ExternalLink className="w-2.5 h-2.5 text-indigo-400" />
+                        </a>
+                        <button
+                          type="button"
+                          onClick={() => handleImportByDirectCode(code)}
+                          disabled={isSearching}
+                          className="px-1.5 py-0.5 rounded bg-indigo-50 hover:bg-indigo-100 text-indigo-700 text-[10px] font-bold cursor-pointer whitespace-nowrap disabled:opacity-50"
+                          title="この追加コードの在庫部品を取り込み"
+                        >
+                          在庫取込
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => handlePromoteExtraSiteCode(code)}
+                          className="px-1.5 py-0.5 rounded bg-slate-100 hover:bg-amber-50 text-slate-600 hover:text-amber-700 text-[10px] font-bold cursor-pointer whitespace-nowrap"
+                          title="このコードを代表現場コード（1件目）にする"
+                        >
+                          代表にする
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => handleRemoveExtraSiteCode(code)}
+                          className="p-0.5 text-slate-400 hover:text-rose-600 cursor-pointer"
+                          title="追加コードを解除"
+                        >
+                          <X className="w-3.5 h-3.5" />
+                        </button>
+                      </div>
+                    ))}
+                  </div>
+                )}
+
+                <div className="flex flex-wrap items-center gap-2">
+                  <input
+                    type="text"
+                    value={newExtraCodeInput}
+                    onChange={(e) => {
+                      setNewExtraCodeInput(e.target.value);
+                      if (extraCodeError) setExtraCodeError(null);
+                    }}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter') {
+                        e.preventDefault();
+                        handleAddExtraSiteCode();
+                      }
+                    }}
+                    placeholder="2件目以降のコードを入力 (例: NHQ137B)"
+                    className="w-56 px-2.5 py-1.5 bg-white border border-slate-300 rounded-lg text-xs font-mono font-bold text-slate-800 focus:ring-1 focus:ring-indigo-500"
+                  />
+                  <button
+                    type="button"
+                    onClick={handleAddExtraSiteCode}
+                    disabled={!newExtraCodeInput.trim()}
+                    className="px-2.5 py-1.5 bg-white hover:bg-indigo-50 disabled:opacity-50 text-indigo-700 border border-indigo-200 rounded-lg text-xs font-bold inline-flex items-center gap-1 cursor-pointer whitespace-nowrap"
+                  >
+                    <Plus className="w-3.5 h-3.5" />
+                    <span>コード追加</span>
+                  </button>
+                  {newExtraCodeInput.trim() && SITE_CODE_PATTERN.test(newExtraCodeInput.trim()) && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const codeToImport = newExtraCodeInput.trim().toUpperCase();
+                        setNewExtraCodeInput('');
+                        setExtraCodeError(null);
+                        handleImportByDirectCode(codeToImport);
+                      }}
+                      disabled={isSearching}
+                      className="px-2.5 py-1.5 bg-indigo-600 hover:bg-indigo-700 disabled:opacity-50 text-white rounded-lg text-xs font-bold inline-flex items-center gap-1 cursor-pointer whitespace-nowrap"
+                    >
+                      <Database className="w-3.5 h-3.5" />
+                      <span>追加して在庫取込</span>
+                    </button>
+                  )}
+                </div>
+                {extraCodeError && (
+                  <p className="text-[11px] text-rose-600 font-semibold">{extraCodeError}</p>
+                )}
               </div>
 
               <div>
@@ -747,6 +956,14 @@ export const SiteFormModal: React.FC<SiteFormModalProps> = ({
                             </button>
                           )}
                         </div>
+                        {allFormSiteCodes.length > 1 && part.sourceSiteCode && (
+                          <span
+                            className="px-1.5 py-0.5 bg-indigo-50 border border-indigo-200 rounded text-[10px] font-mono font-bold text-indigo-700 shrink-0 whitespace-nowrap"
+                            title={`取り込み元の現場コード: ${part.sourceSiteCode}`}
+                          >
+                            {part.sourceSiteCode}
+                          </span>
+                        )}
                         <input
                           type="text"
                           value={part.partCode}
@@ -912,6 +1129,11 @@ export const SiteFormModal: React.FC<SiteFormModalProps> = ({
                           >
                             {group.fittingNo ? `建具 ${group.label}（EGなし）` : group.label}
                           </span>
+                          {allFormSiteCodes.length > 1 && group.sourceSiteCode && (
+                            <span className="text-[10px] font-mono font-bold px-1.5 py-0.5 rounded bg-indigo-50 text-indigo-700 border border-indigo-200 shrink-0 whitespace-nowrap">
+                              {group.sourceSiteCode}
+                            </span>
+                          )}
                         </div>
                         <span className="text-[10px] font-bold text-slate-600 bg-slate-100 px-1.5 py-0.5 rounded shrink-0 whitespace-nowrap">
                           {group.counts.total}点

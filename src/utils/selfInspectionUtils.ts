@@ -21,7 +21,7 @@ import {
   SENSOR_MASTERS,
   SUB_SENSOR_MASTERS,
 } from '../constants/selfInspectionMasters';
-import { getFittingLabel } from './siteUtils';
+import { getFittingLabel, getPrimarySiteCode } from './siteUtils';
 
 // ============================================================
 // 日付ユーティリティ (JST / Asia/Tokyo 厳格準拠)
@@ -559,7 +559,7 @@ export function buildInitialSelfInspectionFromSite(
   return {
     id: `self-insp-${site.id}`,
     siteId: site.id,
-    siteCode: site.siteCode || '',
+    siteCode: getPrimarySiteCode(site),
     siteName: site.siteName || '',
     drawingNo: site.orderNo || '',
     inspectionDate: site.constructionDate || todayStr,

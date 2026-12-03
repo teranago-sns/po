@@ -20,6 +20,7 @@ import {
   resolveEffectiveOfficeConfig,
   saveSelfInspectionRecord,
 } from '../../utils/selfInspectionUtils';
+import { getPrimarySiteCode, getSiteCodes, normalizeSiteCodeList } from '../../utils/siteUtils';
 
 export interface SelfInspectionStatusNotice {
   type: 'success' | 'error' | 'info';
@@ -167,11 +168,17 @@ export function useSiteSelfInspection(params: {
     };
   }, [enabled, currentSite?.id]);
 
-  // 在庫DBから最新部品明細を取得して自動適合
+  // 在庫DBから最新部品明細を取得して自動適合（複数現場コード時は全コードから合算取得、出力用 siteCode は代表1件目を維持）
   const handleSyncFromInventory = async () => {
     if (!record) return;
-    const activeSiteCode = (currentSite?.siteCode || record.siteCode || '').trim();
-    if (!activeSiteCode) {
+    const siteCodes = getSiteCodes(currentSite);
+    const lookupCodes =
+      siteCodes.length > 0
+        ? siteCodes
+        : normalizeSiteCodeList([record.siteCode]);
+    const primaryCode = getPrimarySiteCode(currentSite) || lookupCodes[0] || '';
+
+    if (lookupCodes.length === 0) {
       setStatusNotice({
         type: 'info',
         message:
@@ -183,23 +190,41 @@ export function useSiteSelfInspection(params: {
     setIsSyncingInventory(true);
     setStatusNotice(null);
     try {
-      const res = await fetch(
-        `${API_BASE_URL}/sites/lookup/external?code=${encodeURIComponent(activeSiteCode)}`
-      );
-      if (!res.ok) throw new Error(`在庫DB照会に失敗しました (HTTP ${res.status})`);
-      const json = await res.json();
-      const payload = json?.data || json;
-      const extParts: Array<Record<string, any>> = [
-        ...(Array.isArray(payload?.parts) ? payload.parts : []),
-        ...(Array.isArray(payload?.allParts) ? payload.allParts : []),
-        ...(Array.isArray(payload?.items) ? payload.items : []),
-        ...(Array.isArray(payload?.components) ? payload.components : []),
-      ];
+      const extParts: Array<Record<string, any>> = [];
+      let primarySiteObj: Record<string, any> | null = null;
+      const fetchedCodes: string[] = [];
+
+      for (const code of lookupCodes) {
+        const res = await fetch(
+          `${API_BASE_URL}/sites/lookup/external?code=${encodeURIComponent(code)}`
+        );
+        if (!res.ok) continue;
+        const json = await res.json();
+        const payload = json?.data || json;
+        if (!payload || payload?.isFallback) continue;
+        fetchedCodes.push(code);
+        if (!primarySiteObj) {
+          primarySiteObj = payload?.site && typeof payload.site === 'object' ? payload.site : payload;
+        }
+        const codeParts: Array<Record<string, any>> = [
+          ...(Array.isArray(payload?.parts) ? payload.parts : []),
+          ...(Array.isArray(payload?.allParts) ? payload.allParts : []),
+          ...(Array.isArray(payload?.items) ? payload.items : []),
+          ...(Array.isArray(payload?.components) ? payload.components : []),
+        ];
+        for (const cp of codeParts) {
+          extParts.push({ ...cp, _sourceSiteCode: code });
+        }
+      }
+
+      if (fetchedCodes.length === 0) {
+        throw new Error('在庫DBから該当する現場コードの情報を取得できませんでした。');
+      }
 
       // 重複除去
       const seen = new Set<string>();
       const dedupParts = extParts.filter((p) => {
-        const key = `${p.fittingNo || p.建具番号 || ''}|${p.partName || p.name || p.品名 || ''}|${p.partSpec || p.部品規格 || ''}|${p.partCode || p.code || ''}`;
+        const key = `${p._sourceSiteCode || ''}|${p.fittingNo || p.建具番号 || ''}|${p.partName || p.name || p.品名 || ''}|${p.partSpec || p.部品規格 || ''}|${p.partCode || p.code || ''}`;
         if (seen.has(key)) return false;
         seen.add(key);
         return true;
@@ -252,12 +277,12 @@ export function useSiteSelfInspection(params: {
         });
       });
 
-      const siteObj = payload?.site && typeof payload.site === 'object' ? payload.site : payload;
+      const siteObj = primarySiteObj;
       setRecord((prev) =>
         prev
           ? {
               ...prev,
-              siteCode: prev.siteCode || activeSiteCode,
+              siteCode: prev.siteCode || primaryCode,
               drawingNo: prev.drawingNo || siteObj?.drawingNo || siteObj?.orderNo || '',
               contractClient:
                 prev.contractClient || siteObj?.contractClient || siteObj?.customerName || siteObj?.client || '',
@@ -277,7 +302,7 @@ export function useSiteSelfInspection(params: {
         type: 'success',
         message:
           dedupParts.length > 0
-            ? `在庫DBから ${dedupParts.length}件の部品明細を取得し、${enrichedDoorsCount}台へ自動適合・候補反映しました（既存の手入力項目は保持されています）。`
+            ? `在庫DB（${fetchedCodes.join(', ')}）から ${dedupParts.length}件の部品明細を取得し、${enrichedDoorsCount}台へ自動適合・候補反映しました（既存の手入力項目は保持されています）。`
             : '在庫DBと接続しましたが、この現場コードに紐づく追加部品明細は見つかりませんでした。',
       });
     } catch (err: any) {

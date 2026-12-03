@@ -13,7 +13,7 @@ import { SiteGanttView } from './SiteGanttView';
 import { WorkerScheduleView } from './WorkerScheduleView';
 import { SiteFormModal } from './SiteFormModal';
 import { SiteDetailModal } from './SiteDetailModal';
-import { deriveSiteStatusFromSchedules, getSiteLinkedEvents } from '../../utils/siteUtils';
+import { deriveSiteStatusFromSchedules, getSiteLinkedEvents, getSiteCodes } from '../../utils/siteUtils';
 
 interface SiteManagementProps {
   currentUser: User;
@@ -124,7 +124,7 @@ export const SiteManagement: React.FC<SiteManagementProps> = ({
       const siteIdNorm = String(initialSiteId).trim().toLowerCase();
       const match = sites.find(
         s => String(s.id) === String(initialSiteId) ||
-             s.siteCode.trim().toLowerCase() === siteIdNorm ||
+             getSiteCodes(s).some(c => c.toLowerCase() === siteIdNorm) ||
              s.siteName.trim().toLowerCase().includes(siteIdNorm) ||
              siteIdNorm.includes(s.siteName.trim().toLowerCase())
       );
@@ -187,7 +187,7 @@ export const SiteManagement: React.FC<SiteManagementProps> = ({
       }
       if (searchQuery.trim()) {
         const q = searchQuery.toLowerCase();
-        const matchCode = (site.siteCode || '').toLowerCase().includes(q);
+        const matchCode = getSiteCodes(site).some(c => c.toLowerCase().includes(q));
         const matchOrderNo = (site.orderNo || '').toLowerCase().includes(q);
         const matchName = site.siteName.toLowerCase().includes(q);
         const matchCust = (site.customerName || '').toLowerCase().includes(q);
@@ -382,23 +382,39 @@ export const SiteManagement: React.FC<SiteManagementProps> = ({
                       {/* コード・図面番号 & ステータス */}
                       <div className="flex items-center justify-between gap-2 mb-2">
                         <div className="flex flex-wrap items-center gap-1.5 min-w-0">
-                          {site.siteCode ? (
-                            <a
-                              href={`https://sql.teranago.synology.me/genba?code=${encodeURIComponent(site.siteCode.trim())}`}
-                              target="_blank"
-                              rel="noopener noreferrer"
-                              onClick={(e) => e.stopPropagation()}
-                              className="inline-flex items-center gap-1 font-extrabold text-xs text-indigo-700 hover:text-indigo-900 bg-indigo-50 hover:bg-indigo-100/90 border border-indigo-200 hover:border-indigo-300 px-2 py-0.5 rounded shadow-2xs transition-all cursor-pointer group/code"
-                              title={`現場コード「${site.siteCode}」の外部データを新規ウインドウで開く`}
-                            >
-                              <span>{site.siteCode}</span>
-                              <ExternalLink className="w-3 h-3 text-indigo-500 group-hover/code:text-indigo-800 transition-colors" />
-                            </a>
-                          ) : (
-                            <span className="font-extrabold text-xs text-amber-700 bg-amber-50 border border-amber-200 px-2 py-0.5 rounded shadow-2xs">
-                              コード未連携
-                            </span>
-                          )}
+                          {(() => {
+                            const codes = getSiteCodes(site);
+                            if (codes.length === 0) {
+                              return (
+                                <span className="font-extrabold text-xs text-amber-700 bg-amber-50 border border-amber-200 px-2 py-0.5 rounded shadow-2xs">
+                                  コード未連携
+                                </span>
+                              );
+                            }
+                            return codes.map((code, idx) => (
+                              <a
+                                key={code}
+                                href={`https://sql.teranago.synology.me/genba?code=${encodeURIComponent(code)}`}
+                                target="_blank"
+                                rel="noopener noreferrer"
+                                onClick={(e) => e.stopPropagation()}
+                                className={`inline-flex items-center gap-1 font-mono font-extrabold text-xs px-2 py-0.5 rounded shadow-2xs transition-all cursor-pointer group/code ${
+                                  idx === 0
+                                    ? 'text-indigo-700 hover:text-indigo-900 bg-indigo-50 hover:bg-indigo-100/90 border border-indigo-200 hover:border-indigo-300'
+                                    : 'text-indigo-700 hover:text-indigo-900 bg-white hover:bg-indigo-50 border border-indigo-200'
+                                }`}
+                                title={`現場コード「${code}」${idx === 0 && codes.length > 1 ? '（代表コード）' : ''}の外部データを新規ウインドウで開く`}
+                              >
+                                {idx === 0 && codes.length > 1 && (
+                                  <span className="text-[9px] font-sans font-bold px-1 rounded bg-indigo-600 text-white whitespace-nowrap">
+                                    代表
+                                  </span>
+                                )}
+                                <span>{code}</span>
+                                <ExternalLink className="w-3 h-3 text-indigo-500 group-hover/code:text-indigo-800 transition-colors" />
+                              </a>
+                            ));
+                          })()}
                           {site.orderNo && (
                             <span className="text-[11px] font-mono font-bold text-slate-700 bg-slate-100 border border-slate-200 px-2 py-0.5 rounded truncate max-w-[180px]" title={`図面番号: ${site.orderNo}`}>
                               図面: {site.orderNo}

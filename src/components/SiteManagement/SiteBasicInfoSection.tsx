@@ -1,4 +1,4 @@
-import React from 'react';
+import React, { useState } from 'react';
 import {
   AlertTriangle,
   Building,
@@ -8,12 +8,14 @@ import {
   Edit3,
   ExternalLink,
   Loader2,
+  Plus,
   Save,
+  X,
 } from 'lucide-react';
 import { Site, SiteStatus } from '../../types/site';
 import { User } from '../../types';
 import { triggerOpenUserModal } from '../../utils/userModal';
-import { SITE_CODE_PATTERN } from '../../utils/siteUtils';
+import { SITE_CODE_PATTERN, getSiteCodes, normalizeSiteCodeList } from '../../utils/siteUtils';
 
 export const SITE_STATUS_LABEL: Record<SiteStatus, string> = {
   not_started: '未着手',
@@ -84,6 +86,64 @@ export const SiteBasicInfoSection: React.FC<SiteBasicInfoSectionProps> = ({
   sectionRef,
 }) => {
   const effectiveOpen = collapsible ? isOpen : true;
+  const [extraCodeInput, setExtraCodeInput] = useState('');
+  const [extraCodeError, setExtraCodeError] = useState<string | null>(null);
+
+  const siteCodes = getSiteCodes(currentSite);
+  const hasMultiCodes = siteCodes.length > 1;
+  const editingPrimaryCode = (infoForm.siteCode ?? '').trim();
+  const editingPrimaryUpper = editingPrimaryCode.toUpperCase();
+  const editingAdditionalCodes = normalizeSiteCodeList(
+    infoForm.siteCodes !== undefined ? infoForm.siteCodes : siteCodes
+  ).filter((c) => c.toLowerCase() !== editingPrimaryCode.toLowerCase());
+
+  const handleAddEditingExtraCode = () => {
+    const raw = extraCodeInput.trim().toUpperCase();
+    if (!raw) return;
+    if (!SITE_CODE_PATTERN.test(raw)) {
+      setExtraCodeError('アルファベット3文字＋数字3文字＋アルファベット1文字（例: NHQ136A）で入力してください。');
+      return;
+    }
+    const existingAll = normalizeSiteCodeList([editingPrimaryUpper, ...editingAdditionalCodes]);
+    if (existingAll.some((c) => c.toLowerCase() === raw.toLowerCase())) {
+      setExtraCodeError(`現場コード「${raw}」は既に追加されています。`);
+      return;
+    }
+    setExtraCodeError(null);
+    if (!editingPrimaryUpper) {
+      setInfoForm((prev) => ({
+        ...prev,
+        siteCode: raw,
+        siteCodes: normalizeSiteCodeList([raw, ...editingAdditionalCodes]),
+      }));
+    } else {
+      setInfoForm((prev) => ({
+        ...prev,
+        siteCodes: normalizeSiteCodeList([editingPrimaryUpper, ...editingAdditionalCodes, raw]),
+      }));
+    }
+    setExtraCodeInput('');
+  };
+
+  const handleRemoveEditingExtraCode = (codeToRemove: string) => {
+    const targetLower = codeToRemove.toLowerCase();
+    const nextExtras = editingAdditionalCodes.filter((c) => c.toLowerCase() !== targetLower);
+    setInfoForm((prev) => ({
+      ...prev,
+      siteCodes: normalizeSiteCodeList([editingPrimaryUpper, ...nextExtras]),
+    }));
+  };
+
+  const handlePromoteEditingExtraCode = (codeToPromote: string) => {
+    const promoted = codeToPromote.toUpperCase();
+    const rest = editingAdditionalCodes.filter((c) => c.toLowerCase() !== promoted.toLowerCase());
+    const nextAll = normalizeSiteCodeList([promoted, editingPrimaryUpper, ...rest]);
+    setInfoForm((prev) => ({
+      ...prev,
+      siteCode: nextAll[0] || '',
+      siteCodes: nextAll,
+    }));
+  };
 
   return (
     <div
@@ -115,7 +175,11 @@ export const SiteBasicInfoSection: React.FC<SiteBasicInfoSectionProps> = ({
             {!effectiveOpen && (
               <span className="text-xs text-slate-500 truncate ml-1">
                 {[
-                  currentSite.siteCode ? `コード ${currentSite.siteCode}` : 'コード未連携',
+                  siteCodes.length > 1
+                    ? `コード ${siteCodes[0]} 他${siteCodes.length - 1}件`
+                    : siteCodes[0]
+                      ? `コード ${siteCodes[0]}`
+                      : 'コード未連携',
                   currentSite.customerName || '元請未設定',
                   `EG ${currentSite.egCount}台`,
                   SITE_STATUS_LABEL[currentSite.status],
@@ -179,20 +243,34 @@ export const SiteBasicInfoSection: React.FC<SiteBasicInfoSectionProps> = ({
             <div className="space-y-4 text-xs">
               <dl className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-x-6 gap-y-3.5">
                 <div>
-                  <dt className="text-[11px] font-semibold text-slate-500">現場コード</dt>
-                  <dd className="mt-0.5 flex flex-wrap items-center gap-2">
-                    {currentSite.siteCode ? (
+                  <dt className="text-[11px] font-semibold text-slate-500">
+                    現場コード{hasMultiCodes ? `（計 ${siteCodes.length}件）` : ''}
+                  </dt>
+                  <dd className="mt-0.5 flex flex-wrap items-center gap-1.5">
+                    {siteCodes.length > 0 ? (
                       <>
-                        <a
-                          href={`https://sql.teranago.synology.me/genba?code=${encodeURIComponent(currentSite.siteCode.trim())}`}
-                          target="_blank"
-                          rel="noopener noreferrer"
-                          className="inline-flex items-center gap-1 font-mono font-bold text-indigo-700 hover:text-indigo-900 hover:underline"
-                          title={`現場コード「${currentSite.siteCode}」の外部データを新規ウインドウで開く`}
-                        >
-                          <span>{currentSite.siteCode}</span>
-                          <ExternalLink className="w-3 h-3 text-indigo-500" />
-                        </a>
+                        {siteCodes.map((code, idx) => (
+                          <a
+                            key={code}
+                            href={`https://sql.teranago.synology.me/genba?code=${encodeURIComponent(code)}`}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            className={`inline-flex items-center gap-1 font-mono font-bold transition-colors ${
+                              idx === 0
+                                ? 'text-indigo-700 hover:text-indigo-900 hover:underline'
+                                : 'text-[11px] px-1.5 py-0.5 rounded bg-indigo-50/80 border border-indigo-200 text-indigo-700 hover:bg-indigo-100'
+                            }`}
+                            title={`現場コード「${code}」${idx === 0 && hasMultiCodes ? '（代表コード）' : ''}の外部データを新規ウインドウで開く`}
+                          >
+                            {idx === 0 && hasMultiCodes && (
+                              <span className="text-[9px] font-sans font-bold px-1 py-0.2 rounded bg-indigo-600 text-white whitespace-nowrap">
+                                代表
+                              </span>
+                            )}
+                            <span>{code}</span>
+                            <ExternalLink className="w-3 h-3 text-indigo-500" />
+                          </a>
+                        ))}
                         {isSyncingInventory ? (
                           <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-indigo-50 border border-indigo-200 text-indigo-700 text-[10px] font-bold whitespace-nowrap">
                             <Loader2 className="w-2.5 h-2.5 animate-spin" />
@@ -215,10 +293,10 @@ export const SiteBasicInfoSection: React.FC<SiteBasicInfoSectionProps> = ({
                     )}
                     <button
                       type="button"
-                      onClick={() => onSwitchTab('parts', { openInventoryLinker: !currentSite.siteCode })}
+                      onClick={() => onSwitchTab('parts', { openInventoryLinker: siteCodes.length === 0 })}
                       className="text-[11px] font-semibold text-indigo-600 hover:text-indigo-800 hover:underline cursor-pointer whitespace-nowrap"
                     >
-                      {currentSite.siteCode ? '主要部品タブで同期' : '主要部品タブで連携 →'}
+                      {siteCodes.length > 0 ? '主要部品タブで同期・追加' : '主要部品タブで連携 →'}
                     </button>
                   </dd>
                 </div>
@@ -306,7 +384,7 @@ export const SiteBasicInfoSection: React.FC<SiteBasicInfoSectionProps> = ({
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                 <div>
                   <div className="flex items-center justify-between mb-1">
-                    <label className="block text-[11px] font-bold text-slate-700">現場コード</label>
+                    <label className="block text-[11px] font-bold text-slate-700">現場コード（代表・1件目）</label>
                     {(infoForm.siteCode || currentSite.siteCode) && (
                       <a
                         href={`https://sql.teranago.synology.me/genba?code=${encodeURIComponent(
@@ -329,7 +407,15 @@ export const SiteBasicInfoSection: React.FC<SiteBasicInfoSectionProps> = ({
                         <input
                           type="text"
                           value={infoForm.siteCode || ''}
-                          onChange={(e) => setInfoForm((prev) => ({ ...prev, siteCode: e.target.value }))}
+                          onChange={(e) => {
+                            const val = e.target.value;
+                            const valUpper = val.trim().toUpperCase();
+                            setInfoForm((prev) => ({
+                              ...prev,
+                              siteCode: val,
+                              siteCodes: normalizeSiteCodeList([valUpper, ...editingAdditionalCodes]),
+                            }));
+                          }}
                           placeholder="例: NHQ136A（未連携時は空欄可）"
                           aria-invalid={isSiteCodeInvalid}
                           className={`w-full px-2.5 py-1.5 rounded-lg text-xs font-mono font-bold focus:outline-none focus:ring-1 transition-colors ${
@@ -393,6 +479,86 @@ export const SiteBasicInfoSection: React.FC<SiteBasicInfoSectionProps> = ({
                     className="w-full px-2.5 py-1.5 bg-white border border-slate-300 rounded-lg text-xs font-bold text-slate-900 focus:ring-1 focus:ring-indigo-500"
                   />
                 </div>
+              </div>
+
+              {/* 追加現場コード（2件目以降） */}
+              <div className="p-2.5 bg-slate-50/90 border border-slate-200 rounded-lg space-y-2">
+                <div className="flex flex-wrap items-center justify-between gap-1.5">
+                  <label className="text-[11px] font-bold text-slate-700">
+                    追加現場コード（2件目以降・任意）
+                  </label>
+                  <span className="text-[10px] text-slate-500">
+                    ※ 自主検査書・Excel／CSV出力では代表（1件目）のみ出力されます
+                  </span>
+                </div>
+
+                {editingAdditionalCodes.length > 0 && (
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    {editingAdditionalCodes.map((code) => (
+                      <div
+                        key={code}
+                        className="inline-flex items-center gap-1 px-2 py-0.5 bg-white border border-indigo-200 rounded-md text-[11px]"
+                      >
+                        <a
+                          href={`https://sql.teranago.synology.me/genba?code=${encodeURIComponent(code)}`}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="font-mono font-bold text-indigo-700 hover:underline inline-flex items-center gap-0.5"
+                        >
+                          <span>{code}</span>
+                          <ExternalLink className="w-2.5 h-2.5 text-indigo-400" />
+                        </a>
+                        <button
+                          type="button"
+                          onClick={() => handlePromoteEditingExtraCode(code)}
+                          className="px-1 py-0.5 rounded bg-slate-100 hover:bg-amber-50 text-slate-600 hover:text-amber-700 text-[10px] font-bold cursor-pointer whitespace-nowrap"
+                          title="このコードを代表コード（1件目）にする"
+                        >
+                          代表にする
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => handleRemoveEditingExtraCode(code)}
+                          className="p-0.5 text-slate-400 hover:text-rose-600 cursor-pointer"
+                          title="この追加コードを削除"
+                        >
+                          <X className="w-3 h-3" />
+                        </button>
+                      </div>
+                    ))}
+                  </div>
+                )}
+
+                <div className="flex flex-wrap items-center gap-1.5">
+                  <input
+                    type="text"
+                    value={extraCodeInput}
+                    onChange={(e) => {
+                      setExtraCodeInput(e.target.value);
+                      if (extraCodeError) setExtraCodeError(null);
+                    }}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter') {
+                        e.preventDefault();
+                        handleAddEditingExtraCode();
+                      }
+                    }}
+                    placeholder="2件目以降のコード (例: NHQ137B)"
+                    className="w-48 px-2.5 py-1 bg-white border border-slate-300 rounded-md text-xs font-mono font-bold text-slate-800 focus:ring-1 focus:ring-indigo-500"
+                  />
+                  <button
+                    type="button"
+                    onClick={handleAddEditingExtraCode}
+                    disabled={!extraCodeInput.trim()}
+                    className="px-2.5 py-1 bg-white hover:bg-indigo-50 disabled:opacity-50 text-indigo-700 border border-indigo-200 rounded-md text-[11px] font-bold inline-flex items-center gap-1 cursor-pointer whitespace-nowrap"
+                  >
+                    <Plus className="w-3 h-3" />
+                    <span>追加</span>
+                  </button>
+                </div>
+                {extraCodeError && (
+                  <p className="text-[11px] text-rose-600 font-medium">{extraCodeError}</p>
+                )}
               </div>
 
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">

@@ -4,6 +4,7 @@ import { Site, SiteMainPart } from '../../types/site';
 import { User } from '../../types';
 import { getLocalDateStr } from '../../utils/dateUtils';
 import { triggerOpenUserModal } from '../../utils/userModal';
+import { getSiteCodes } from '../../utils/siteUtils';
 
 interface WorkerScheduleViewProps {
   sites: Site[];
@@ -247,23 +248,34 @@ export const WorkerScheduleView: React.FC<WorkerScheduleViewProps> = ({
 
                     <div className="min-w-0">
                       <div className="flex items-center gap-2 flex-wrap">
-                        {site.siteCode ? (
-                          <a
-                            href={`https://sql.teranago.synology.me/genba?code=${encodeURIComponent(site.siteCode.trim())}`}
-                            target="_blank"
-                            rel="noopener noreferrer"
-                            onClick={(e) => e.stopPropagation()}
-                            className="inline-flex items-center gap-1 text-xs font-bold text-indigo-700 hover:text-indigo-900 bg-indigo-50 hover:bg-indigo-100 border border-indigo-200 hover:border-indigo-300 px-1.5 py-0.5 rounded transition-all cursor-pointer group/wcode"
-                            title={`現場コード「${site.siteCode}」の外部データを新規ウインドウで開く`}
-                          >
-                            <span>{site.siteCode}</span>
-                            <ExternalLink className="w-2.5 h-2.5 text-indigo-500 group-hover/wcode:text-indigo-800" />
-                          </a>
-                        ) : (
-                          <span className="text-xs font-bold text-slate-400 bg-slate-50 border border-slate-200 px-1.5 py-0.5 rounded">
-                            未設定
-                          </span>
-                        )}
+                        {(() => {
+                          const codes = getSiteCodes(site);
+                          if (codes.length === 0) {
+                            return (
+                              <span className="text-xs font-bold text-slate-400 bg-slate-50 border border-slate-200 px-1.5 py-0.5 rounded">
+                                未設定
+                              </span>
+                            );
+                          }
+                          return codes.map((code, idx) => (
+                            <a
+                              key={code}
+                              href={`https://sql.teranago.synology.me/genba?code=${encodeURIComponent(code)}`}
+                              target="_blank"
+                              rel="noopener noreferrer"
+                              onClick={(e) => e.stopPropagation()}
+                              className={`inline-flex items-center gap-1 font-mono text-xs font-bold px-1.5 py-0.5 rounded border transition-all cursor-pointer group/wcode ${
+                                idx === 0
+                                  ? 'text-indigo-700 hover:text-indigo-900 bg-indigo-50 hover:bg-indigo-100 border-indigo-200 hover:border-indigo-300'
+                                  : 'text-indigo-700 hover:text-indigo-900 bg-white hover:bg-indigo-50 border-indigo-200'
+                              }`}
+                              title={`現場コード「${code}」${idx === 0 && codes.length > 1 ? '（代表コード）' : ''}の外部データを新規ウインドウで開く`}
+                            >
+                              <span>{code}</span>
+                              <ExternalLink className="w-2.5 h-2.5 text-indigo-500 group-hover/wcode:text-indigo-800" />
+                            </a>
+                          ));
+                        })()}
                         <h4 className="font-bold text-sm text-slate-900 group-hover:text-indigo-600 truncate">
                           {site.siteName}
                         </h4>
@@ -408,19 +420,23 @@ export const WorkerScheduleView: React.FC<WorkerScheduleViewProps> = ({
                         className="text-[10px] p-1 rounded bg-indigo-50 border border-indigo-200 hover:bg-indigo-100 text-indigo-900 font-medium cursor-pointer truncate transition-colors shadow-2xs"
                         title={`${asg.site.siteName} (${asg.part ? asg.part.partCode : '全体施工'})`}
                       >
-                        {asg.site.siteCode ? (
-                          <a
-                            href={`https://sql.teranago.synology.me/genba?code=${encodeURIComponent(asg.site.siteCode.trim())}`}
-                            target="_blank"
-                            rel="noopener noreferrer"
-                            onClick={(e) => e.stopPropagation()}
-                            className="font-bold text-indigo-700 hover:text-indigo-950 hover:underline mr-0.5 inline-flex items-center gap-0.5 cursor-pointer"
-                            title={`現場コード「${asg.site.siteCode}」の外部データを新規ウインドウで開く`}
-                          >
-                            <span>[{asg.site.siteCode}]</span>
-                            <ExternalLink className="w-2 h-2 text-indigo-500" />
-                          </a>
-                        ) : null}
+                        {(() => {
+                          const codes = getSiteCodes(asg.site);
+                          if (codes.length === 0) return null;
+                          return (
+                            <a
+                              href={`https://sql.teranago.synology.me/genba?code=${encodeURIComponent(codes[0])}`}
+                              target="_blank"
+                              rel="noopener noreferrer"
+                              onClick={(e) => e.stopPropagation()}
+                              className="font-mono font-bold text-indigo-700 hover:text-indigo-950 hover:underline mr-0.5 inline-flex items-center gap-0.5 cursor-pointer"
+                              title={`現場コード「${codes.join(', ')}」の外部データを新規ウインドウで開く`}
+                            >
+                              <span>[{codes[0]}{codes.length > 1 ? ` +${codes.length - 1}` : ''}]</span>
+                              <ExternalLink className="w-2 h-2 text-indigo-500" />
+                            </a>
+                          );
+                        })()}
                         <span>{asg.site.siteName}</span>
                         {asg.part && <span className="block text-slate-500 truncate text-[9px]">{asg.part.partCode}</span>}
                       </div>

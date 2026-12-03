@@ -105,12 +105,15 @@ export function expandExternalSitePayload(
     primaryWorkerId?: string;
     primaryWorkerName?: string;
     defaultConstructionDate?: string;
+    sourceSiteCode?: string;
   }
 ): ExpandedExternalSiteData {
   const siteObj =
     detailData?.site && typeof detailData.site === 'object' ? detailData.site : detailData || {};
 
-  const finalCode = String(siteObj.code || siteObj.siteCode || detailData?.code || detailData?.siteCode || '').trim();
+  const finalCode = String(
+    siteObj.code || siteObj.siteCode || detailData?.code || detailData?.siteCode || options?.sourceSiteCode || ''
+  ).trim().toUpperCase();
   const finalName = String(siteObj.name || siteObj.siteName || detailData?.name || detailData?.siteName || '').trim();
   const isFallback = Boolean(
     detailData?.isFallback ||
@@ -192,8 +195,9 @@ export function expandExternalSitePayload(
                 : 1;
         const originalQuantity = totalUnits > 1 ? totalUnits : Math.max(qty, 1);
 
+        const codePrefix = finalCode ? `${finalCode}-` : '';
         expandedMains.push({
-          id: p.id ? `${p.id}-${i}` : `part-${Date.now()}-${idx}-${i}`,
+          id: p.id ? `${codePrefix}${p.id}-${i}` : `part-${codePrefix}${Date.now()}-${idx}-${i}`,
           partCode: pCode,
           partName: pName,
           fittingNo: pFittingNo || undefined,
@@ -208,6 +212,7 @@ export function expandExternalSitePayload(
           workerId: undefined,
           workerName: undefined,
           status: deriveInventoryPartStatus(inDate, outDate),
+          sourceSiteCode: finalCode || undefined,
           note: noteStr || (pFittingNo ? `建具: ${pFittingNo}` : ''),
         });
       }
@@ -219,8 +224,9 @@ export function expandExternalSitePayload(
       const pCode = String(p.partCode || p.modelNumber || p.code || p.model || '').trim();
       const pName = String(p.partName || p.name || p.品名 || '付属部品').trim();
       const pCategory = String(p.partCategory || p.部品区分 || '').trim();
+      const codePrefix = finalCode ? `${finalCode}-` : '';
       subs.push({
-        id: p.id ? String(p.id) : `sub-live-${idx}`,
+        id: p.id ? `${codePrefix}${String(p.id)}` : `sub-live-${codePrefix}${idx}`,
         fittingNo: pFittingNo || undefined,
         partCode: pCode,
         partSpec: pPartSpec || undefined,
@@ -230,6 +236,7 @@ export function expandExternalSitePayload(
         unit: p.unit || '個',
         inStockDate: inDate || undefined,
         outStockDate: outDate || undefined,
+        sourceSiteCode: finalCode || undefined,
         note: p.note || p.bikou || p.stockStatus || '',
       });
     }
@@ -253,6 +260,125 @@ export function expandExternalSitePayload(
 
 /** 現場コード入力規則: 半角アルファベット3文字 + 数字3文字 + アルファベット1文字 (例: NHQ136A) */
 export const SITE_CODE_PATTERN = /^[A-Za-z]{3}[0-9]{3}[A-Za-z]$/;
+
+/**
+ * 現場コード配列をトリム・大文字化・重複除去（順序維持）で正規化する
+ */
+export function normalizeSiteCodeList(codes?: Array<string | null | undefined> | null): string[] {
+  if (!Array.isArray(codes)) return [];
+  const seen = new Set<string>();
+  const result: string[] = [];
+  for (const raw of codes) {
+    const trimmed = String(raw ?? '').trim().toUpperCase();
+    if (!trimmed) continue;
+    const key = trimmed.toLowerCase();
+    if (seen.has(key)) continue;
+    seen.add(key);
+    result.push(trimmed);
+  }
+  return result;
+}
+
+/**
+ * 現場オブジェクトに紐づく全現場コード（先頭が代表コード）を取得する。
+ * siteCodes 未対応バックエンド環境でも mainParts / subPartsCache の sourceSiteCode から安全に復元する。
+ */
+export function getSiteCodes(
+  site?: Pick<Site, 'siteCode' | 'siteCodes' | 'mainParts' | 'subPartsCache'> | null
+): string[] {
+  if (!site) return [];
+  const list: string[] = [];
+  if (Array.isArray(site.siteCodes) && site.siteCodes.length > 0) {
+    list.push(...site.siteCodes);
+  }
+  if (site.siteCode && site.siteCode.trim()) {
+    const primaryNorm = site.siteCode.trim().toLowerCase();
+    if (list.length === 0) {
+      list.push(site.siteCode);
+    } else if (!list.some((c) => String(c || '').trim().toLowerCase() === primaryNorm)) {
+      list.unshift(site.siteCode);
+    }
+  }
+  for (const mp of site.mainParts || []) {
+    if (mp.sourceSiteCode && mp.sourceSiteCode.trim()) {
+      list.push(mp.sourceSiteCode);
+    }
+  }
+  for (const sp of site.subPartsCache || []) {
+    if (sp.sourceSiteCode && sp.sourceSiteCode.trim()) {
+      list.push(sp.sourceSiteCode);
+    }
+  }
+  return normalizeSiteCodeList(list);
+}
+
+/**
+ * 代表現場コード（1つ目）を取得する
+ */
+export function getPrimarySiteCode(
+  site?: Pick<Site, 'siteCode' | 'siteCodes' | 'mainParts' | 'subPartsCache'> | null
+): string {
+  return getSiteCodes(site)[0] || '';
+}
+
+/**
+ * 現場が指定コード（大文字小文字無視）を保持しているか判定する
+ */
+export function siteHasCode(
+  site: Pick<Site, 'siteCode' | 'siteCodes' | 'mainParts' | 'subPartsCache'> | null | undefined,
+  code?: string | null
+): boolean {
+  const target = String(code ?? '').trim().toLowerCase();
+  if (!target || !site) return false;
+  return getSiteCodes(site).some((c) => c.toLowerCase() === target);
+}
+
+/**
+ * 現場から指定した現場コードを解除する。
+ * removeParts=true の場合は該当コード由来の主要部品・付属部品を削除し、
+ * removeParts=false の場合は部品を残しつつ sourceSiteCode を外して再復元を防ぐ。
+ */
+export function removeSiteCodeFromSite(
+  site: Site,
+  codeToRemove: string,
+  options?: { removeParts?: boolean }
+): Site {
+  const targetLower = codeToRemove.trim().toLowerCase();
+  const prevCodes = getSiteCodes(site);
+  const wasPrimary = prevCodes.length > 0 && prevCodes[0].toLowerCase() === targetLower;
+  const nextCodes = prevCodes.filter((c) => c.toLowerCase() !== targetLower);
+  const nextPrimary = nextCodes[0] || '';
+
+  const belongsToTarget = (src?: string) => {
+    const s = (src || '').trim().toLowerCase();
+    if (s) return s === targetLower;
+    return wasPrimary && prevCodes.length === 1;
+  };
+
+  let nextMainParts = site.mainParts || [];
+  let nextSubParts = site.subPartsCache || [];
+
+  if (options?.removeParts) {
+    nextMainParts = nextMainParts.filter((mp) => !belongsToTarget(mp.sourceSiteCode));
+    nextSubParts = nextSubParts.filter((sp) => !belongsToTarget(sp.sourceSiteCode));
+  } else {
+    nextMainParts = nextMainParts.map((mp) =>
+      belongsToTarget(mp.sourceSiteCode) ? { ...mp, sourceSiteCode: undefined } : mp
+    );
+    nextSubParts = nextSubParts.map((sp) =>
+      belongsToTarget(sp.sourceSiteCode) ? { ...sp, sourceSiteCode: undefined } : sp
+    );
+  }
+
+  return {
+    ...site,
+    siteCode: nextPrimary,
+    siteCodes: nextCodes,
+    egCount: Math.max(nextMainParts.length, nextCodes.length > 0 ? 1 : site.egCount || 1),
+    mainParts: nextMainParts,
+    subPartsCache: nextSubParts,
+  };
+}
 
 export interface MatchedExternalSitePayload {
   found: boolean;
@@ -375,10 +501,13 @@ export function mergeInventorySyncWithSite(
     siteNameOverride?: string;
     forceReplaceEmptyParts?: boolean;
     replaceExistingMainParts?: boolean;
+    /** 複数現場コード時に対象コード単位でマージ/追記する（既存他コードの部品を保持） */
+    appendOrScopeByCode?: boolean;
   }
 ): InventorySyncResult {
   const expanded = expandExternalSitePayload(externalRawData, {
     defaultConstructionDate: currentSite.constructionDate || currentSite.startDate || '',
+    sourceSiteCode: options?.siteCodeOverride,
   });
 
   if (expanded.isFallback) {
@@ -411,13 +540,38 @@ export function mergeInventorySyncWithSite(
   let changedSubPartsCount = 0;
   let changedSubStatusesCount = 0;
 
-  const targetSiteCode = (options?.siteCodeOverride || expanded.siteCode || currentSite.siteCode || '').trim();
+  const targetSiteCode = (options?.siteCodeOverride || expanded.siteCode || currentSite.siteCode || '').trim().toUpperCase();
+  const targetSiteCodeLower = targetSiteCode.toLowerCase();
+  const existingCodes = getSiteCodes(currentSite);
   const siteLevelUpdates: Partial<Site> = {};
 
-  if (targetSiteCode && targetSiteCode !== (currentSite.siteCode || '').trim()) {
-    siteLevelUpdates.siteCode = targetSiteCode;
+  // 複数現場コード管理: replaceExistingMainParts の場合は単独置換、それ以外はコード配列に追加保持
+  let nextSiteCodes: string[];
+  if (options?.replaceExistingMainParts) {
+    nextSiteCodes = targetSiteCode ? [targetSiteCode] : [];
+  } else if (options?.appendOrScopeByCode || existingCodes.length > 1) {
+    nextSiteCodes = normalizeSiteCodeList([...existingCodes, targetSiteCode]);
+  } else if (existingCodes.length === 0) {
+    nextSiteCodes = targetSiteCode ? [targetSiteCode] : [];
+  } else if (existingCodes[0].toLowerCase() === targetSiteCodeLower) {
+    nextSiteCodes = existingCodes;
+  } else {
+    // 単一コードから別コードへ差し替え/追記時: appendOrScopeByCode が false なら代表コードを置換
+    nextSiteCodes = targetSiteCode ? [targetSiteCode] : existingCodes;
+  }
+
+  const nextPrimaryCode = nextSiteCodes[0] || '';
+  if (nextPrimaryCode !== (currentSite.siteCode || '').trim().toUpperCase()) {
+    siteLevelUpdates.siteCode = nextPrimaryCode;
     hasChanges = true;
   }
+  const existingCodesSig = existingCodes.join('|');
+  const nextCodesSig = nextSiteCodes.join('|');
+  if (nextCodesSig !== existingCodesSig) {
+    siteLevelUpdates.siteCodes = nextSiteCodes;
+    hasChanges = true;
+  }
+
   const targetSiteName = (options?.siteNameOverride || '').trim();
   if (targetSiteName && targetSiteName !== (currentSite.siteName || '').trim()) {
     siteLevelUpdates.siteName = targetSiteName;
@@ -451,6 +605,21 @@ export function mergeInventorySyncWithSite(
     hasChanges = true;
   }
 
+  const isMultiCodeScope =
+    !options?.replaceExistingMainParts &&
+    Boolean(targetSiteCode) &&
+    (Boolean(options?.appendOrScopeByCode) || nextSiteCodes.length > 1);
+  const isTargetPrimary =
+    existingCodes.length === 0 || existingCodes[0].toLowerCase() === targetSiteCodeLower;
+
+  const partBelongsToTargetCode = (src?: string): boolean => {
+    if (!isMultiCodeScope) return true;
+    const s = (src || '').trim().toLowerCase();
+    if (s) return s === targetSiteCodeLower;
+    // sourceSiteCode 未設定の既存部品は代表コード（1つ目）由来として扱う
+    return isTargetPrimary;
+  };
+
   let nextMainParts: SiteMainPart[] = currentSite.mainParts || [];
 
   if (options?.replaceExistingMainParts && expanded.mainParts.length > 0) {
@@ -465,151 +634,207 @@ export function mergeInventorySyncWithSite(
     importedMainPartsCount = nextMainParts.length;
     siteLevelUpdates.egCount = Math.max(expanded.egCount, nextMainParts.length, 1);
     hasChanges = true;
-  } else if (nextMainParts.length > 0 && expanded.mainParts.length > 0) {
-    const usedLiveIndices = new Set<number>();
-
-    const findMatchingLivePart = (mp: SiteMainPart, idx: number): SiteMainPart | undefined => {
-      // 1. ID 一致
-      const byId = expanded.mainParts.findIndex((lp, i) => !usedLiveIndices.has(i) && lp.id && lp.id === mp.id);
-      if (byId >= 0) {
-        usedLiveIndices.add(byId);
-        return expanded.mainParts[byId];
+  } else if (expanded.mainParts.length > 0) {
+    const scopedIndices: number[] = [];
+    nextMainParts.forEach((mp, idx) => {
+      if (partBelongsToTargetCode(mp.sourceSiteCode)) {
+        scopedIndices.push(idx);
       }
-      // 2. 建具番号 (fittingNo) 一致
-      if (mp.fittingNo && mp.fittingNo.trim()) {
-        const mpFit = mp.fittingNo.trim();
-        const byFit = expanded.mainParts.findIndex(
-          (lp, i) => !usedLiveIndices.has(i) && lp.fittingNo && lp.fittingNo.trim() === mpFit
-        );
-        if (byFit >= 0) {
-          usedLiveIndices.add(byFit);
-          return expanded.mainParts[byFit];
-        }
-      }
-      // 3. 型番・部品規格 (partCode / partSpec) 一致
-      const mpCode = (mp.partCode || mp.partSpec || '').trim();
-      if (mpCode) {
-        const byCode = expanded.mainParts.findIndex(
-          (lp, i) =>
-            !usedLiveIndices.has(i) &&
-            ((lp.partCode && lp.partCode.trim() === mpCode) || (lp.partSpec && lp.partSpec.trim() === mpCode))
-        );
-        if (byCode >= 0) {
-          usedLiveIndices.add(byCode);
-          return expanded.mainParts[byCode];
-        }
-      }
-      // 4. 配列インデックス一致
-      if (!usedLiveIndices.has(idx) && expanded.mainParts[idx]) {
-        usedLiveIndices.add(idx);
-        return expanded.mainParts[idx];
-      }
-      return undefined;
-    };
-
-    nextMainParts = nextMainParts.map((mp, idx) => {
-      const live = findMatchingLivePart(mp, idx);
-      if (!live) return mp;
-
-      const changes: Partial<SiteMainPart> = {};
-
-      // 型番・品名・建具番号・部品規格の同期
-      if (!mp.partCode && live.partCode) {
-        changes.partCode = live.partCode;
-        changedMainMetaCount++;
-      }
-      if (!mp.partName && live.partName) {
-        changes.partName = live.partName;
-        changedMainMetaCount++;
-      }
-      if (live.fittingNo && (!mp.fittingNo || mp.fittingNo !== live.fittingNo)) {
-        changes.fittingNo = live.fittingNo;
-        changedMainMetaCount++;
-      }
-      if (live.partSpec && (!mp.partSpec || mp.partSpec !== live.partSpec)) {
-        changes.partSpec = live.partSpec;
-        changedMainMetaCount++;
-      }
-
-      // 入庫日・出庫日の監視＆更新
-      const curInDate = normalizeExternalDate(mp.inStockDate);
-      const liveInDate = normalizeExternalDate(live.inStockDate);
-      const curOutDate = normalizeExternalDate(mp.outStockDate);
-      const liveOutDate = normalizeExternalDate(live.outStockDate);
-
-      let dateUpdated = false;
-      if (liveInDate && liveInDate !== curInDate) {
-        changes.inStockDate = liveInDate;
-        dateUpdated = true;
-      }
-      if (liveOutDate && liveOutDate !== curOutDate) {
-        changes.outStockDate = liveOutDate;
-        dateUpdated = true;
-      }
-      if (dateUpdated) {
-        changedMainDatesCount++;
-      }
-
-      // ステータスの自動更新（施工済 / 自主検査済は後退させない）
-      const effInDate = changes.inStockDate ?? curInDate;
-      const effOutDate = changes.outStockDate ?? curOutDate;
-      const impliedStatus = deriveInventoryPartStatus(effInDate, effOutDate);
-
-      if (mp.status !== 'constructed' && mp.status !== 'inspected') {
-        if (PART_STATUS_RANK[impliedStatus] > PART_STATUS_RANK[mp.status]) {
-          changes.status = impliedStatus;
-          changedMainStatusesCount++;
-        }
-      }
-
-      if (Object.keys(changes).length > 0) {
-        hasChanges = true;
-        return { ...mp, ...changes };
-      }
-      return mp;
     });
 
-    // 在庫DB側に存在し、既存部品と未マッチの追加部品（2台目以降など）を末尾に自動追加
-    const unmatchedLives = expanded.mainParts.filter((_, i) => !usedLiveIndices.has(i));
-    if (unmatchedLives.length > 0) {
+    if (isMultiCodeScope && scopedIndices.length === 0) {
+      // 追加現場コードの主要部品を既存部品の末尾にマージ追加
       const existingIds = new Set(nextMainParts.map((p) => p.id));
-      const appended = unmatchedLives.map((lp, offset) => {
+      const appended = expanded.mainParts.map((lp, offset) => {
         const safeId =
           lp.id && !existingIds.has(lp.id)
             ? lp.id
-            : `part-sync-${Date.now()}-${nextMainParts.length + offset + 1}`;
+            : `part-${targetSiteCode}-${Date.now()}-${nextMainParts.length + offset + 1}`;
         existingIds.add(safeId);
         return {
           ...lp,
           id: safeId,
+          sourceSiteCode: targetSiteCode || lp.sourceSiteCode,
         };
       });
       nextMainParts = [...nextMainParts, ...appended];
       addedMainPartsCount = appended.length;
-      hasChanges = true;
-    }
-
-    // EG台数および各部品の総台数 (originalQuantity)・号機 (unitIndex) を最新台数に同期
-    const targetEgCount = Math.max(expanded.egCount, nextMainParts.length, 1);
-    if (targetEgCount > (currentSite.egCount || 0)) {
+      const targetEgCount = Math.max(currentSite.egCount || 0, nextMainParts.length, 1);
       siteLevelUpdates.egCount = targetEgCount;
-      hasChanges = true;
-    }
-    if (
-      addedMainPartsCount > 0 ||
-      nextMainParts.some((p) => !p.originalQuantity || p.originalQuantity < targetEgCount)
-    ) {
       nextMainParts = nextMainParts.map((p, idx) => ({
         ...p,
         unitIndex: p.unitIndex || idx + 1,
         originalQuantity: Math.max(p.originalQuantity || 1, targetEgCount),
       }));
       hasChanges = true;
+    } else {
+      const usedLiveIndices = new Set<number>();
+
+      const findMatchingLivePart = (mp: SiteMainPart, scopedPos: number): SiteMainPart | undefined => {
+        // 1. ID 一致（コード接頭辞有無の互換対応）
+        const byId = expanded.mainParts.findIndex((lp, i) => {
+          if (usedLiveIndices.has(i) || !lp.id || !mp.id) return false;
+          return lp.id === mp.id || lp.id === `${targetSiteCode}-${mp.id}`;
+        });
+        if (byId >= 0) {
+          usedLiveIndices.add(byId);
+          return expanded.mainParts[byId];
+        }
+        // 2. 建具番号 (fittingNo) 一致
+        if (mp.fittingNo && mp.fittingNo.trim()) {
+          const mpFit = mp.fittingNo.trim();
+          const byFit = expanded.mainParts.findIndex(
+            (lp, i) => !usedLiveIndices.has(i) && lp.fittingNo && lp.fittingNo.trim() === mpFit
+          );
+          if (byFit >= 0) {
+            usedLiveIndices.add(byFit);
+            return expanded.mainParts[byFit];
+          }
+        }
+        // 3. 型番・部品規格 (partCode / partSpec) 一致
+        const mpCode = (mp.partCode || mp.partSpec || '').trim();
+        if (mpCode) {
+          const byCode = expanded.mainParts.findIndex(
+            (lp, i) =>
+              !usedLiveIndices.has(i) &&
+              ((lp.partCode && lp.partCode.trim() === mpCode) || (lp.partSpec && lp.partSpec.trim() === mpCode))
+          );
+          if (byCode >= 0) {
+            usedLiveIndices.add(byCode);
+            return expanded.mainParts[byCode];
+          }
+        }
+        // 4. スコープ内インデックス一致
+        if (!usedLiveIndices.has(scopedPos) && expanded.mainParts[scopedPos]) {
+          usedLiveIndices.add(scopedPos);
+          return expanded.mainParts[scopedPos];
+        }
+        return undefined;
+      };
+
+      const scopedPosByGlobalIdx = new Map<number, number>();
+      scopedIndices.forEach((gIdx, sPos) => scopedPosByGlobalIdx.set(gIdx, sPos));
+
+      nextMainParts = nextMainParts.map((mp, idx) => {
+        const scopedPos = scopedPosByGlobalIdx.get(idx);
+        if (scopedPos === undefined) return mp;
+        const live = findMatchingLivePart(mp, scopedPos);
+        if (!live) return mp;
+
+        const changes: Partial<SiteMainPart> = {};
+
+        // 型番・品名・建具番号・部品規格の同期
+        if (!mp.partCode && live.partCode) {
+          changes.partCode = live.partCode;
+          changedMainMetaCount++;
+        }
+        if (!mp.partName && live.partName) {
+          changes.partName = live.partName;
+          changedMainMetaCount++;
+        }
+        if (live.fittingNo && (!mp.fittingNo || mp.fittingNo !== live.fittingNo)) {
+          changes.fittingNo = live.fittingNo;
+          changedMainMetaCount++;
+        }
+        if (live.partSpec && (!mp.partSpec || mp.partSpec !== live.partSpec)) {
+          changes.partSpec = live.partSpec;
+          changedMainMetaCount++;
+        }
+
+        // 入庫日・出庫日の監視＆更新
+        const curInDate = normalizeExternalDate(mp.inStockDate);
+        const liveInDate = normalizeExternalDate(live.inStockDate);
+        const curOutDate = normalizeExternalDate(mp.outStockDate);
+        const liveOutDate = normalizeExternalDate(live.outStockDate);
+
+        let dateUpdated = false;
+        if (liveInDate && liveInDate !== curInDate) {
+          changes.inStockDate = liveInDate;
+          dateUpdated = true;
+        }
+        if (liveOutDate && liveOutDate !== curOutDate) {
+          changes.outStockDate = liveOutDate;
+          dateUpdated = true;
+        }
+        if (dateUpdated) {
+          changedMainDatesCount++;
+        }
+
+        // ステータスの自動更新（施工済 / 自主検査済は後退させない）
+        const effInDate = changes.inStockDate ?? curInDate;
+        const effOutDate = changes.outStockDate ?? curOutDate;
+        const impliedStatus = deriveInventoryPartStatus(effInDate, effOutDate);
+
+        if (mp.status !== 'constructed' && mp.status !== 'inspected') {
+          if (PART_STATUS_RANK[impliedStatus] > PART_STATUS_RANK[mp.status]) {
+            changes.status = impliedStatus;
+            changedMainStatusesCount++;
+          }
+        }
+
+        if (Object.keys(changes).length > 0) {
+          hasChanges = true;
+          return {
+            ...mp,
+            ...changes,
+            sourceSiteCode: mp.sourceSiteCode || (isMultiCodeScope ? targetSiteCode : mp.sourceSiteCode),
+          };
+        }
+        return mp;
+      });
+
+      // 在庫DB側に存在し、既存部品と未マッチの追加部品（2台目以降など）を末尾に自動追加
+      const unmatchedLives = expanded.mainParts.filter((_, i) => !usedLiveIndices.has(i));
+      if (unmatchedLives.length > 0) {
+        const existingIds = new Set(nextMainParts.map((p) => p.id));
+        const appended = unmatchedLives.map((lp, offset) => {
+          const safeId =
+            lp.id && !existingIds.has(lp.id)
+              ? lp.id
+              : `part-sync-${targetSiteCode}-${Date.now()}-${nextMainParts.length + offset + 1}`;
+          existingIds.add(safeId);
+          return {
+            ...lp,
+            id: safeId,
+            sourceSiteCode: targetSiteCode || lp.sourceSiteCode,
+          };
+        });
+        nextMainParts = [...nextMainParts, ...appended];
+        addedMainPartsCount = appended.length;
+        hasChanges = true;
+      }
+
+      // EG台数および各部品の総台数 (originalQuantity)・号機 (unitIndex) を最新台数に同期
+      const targetEgCount = isMultiCodeScope
+        ? Math.max(currentSite.egCount || 0, nextMainParts.length, 1)
+        : Math.max(expanded.egCount, nextMainParts.length, 1);
+      if (targetEgCount > (currentSite.egCount || 0)) {
+        siteLevelUpdates.egCount = targetEgCount;
+        hasChanges = true;
+      }
+      if (
+        addedMainPartsCount > 0 ||
+        nextMainParts.some((p) => !p.originalQuantity || p.originalQuantity < targetEgCount)
+      ) {
+        nextMainParts = nextMainParts.map((p, idx) => ({
+          ...p,
+          unitIndex: p.unitIndex || idx + 1,
+          originalQuantity: Math.max(p.originalQuantity || 1, targetEgCount),
+        }));
+        hasChanges = true;
+      }
     }
   }
 
-  // 付属部品の入庫日・出庫日・数量・建具符号変化を検知してキャッシュも更新
+  // 付属部品の入庫日・出庫日・数量・建具符号変化を検知してキャッシュも更新（複数コード時は対象コード単位でマージ）
   const prevSubCache = currentSite.subPartsCache || [];
+  const prevScopedSubs = isMultiCodeScope
+    ? prevSubCache.filter((s) => partBelongsToTargetCode(s.sourceSiteCode))
+    : prevSubCache;
+  const otherCodeSubs = isMultiCodeScope
+    ? prevSubCache.filter((s) => !partBelongsToTargetCode(s.sourceSiteCode))
+    : [];
+
   const toSubSig = (arr: SiteSubPart[]) =>
     arr
       .map(
@@ -618,16 +843,33 @@ export function mergeInventorySyncWithSite(
       )
       .join('||');
 
+  const taggedExpandedSubs: SiteSubPart[] = expanded.subParts.map((s) => ({
+    ...s,
+    sourceSiteCode: s.sourceSiteCode || targetSiteCode || undefined,
+  }));
+
   const hasSubChanges = options?.replaceExistingMainParts
-    ? toSubSig(expanded.subParts) !== toSubSig(prevSubCache)
-    : expanded.subParts.length > 0 && toSubSig(expanded.subParts) !== toSubSig(prevSubCache);
+    ? toSubSig(taggedExpandedSubs) !== toSubSig(prevScopedSubs)
+    : taggedExpandedSubs.length > 0 && toSubSig(taggedExpandedSubs) !== toSubSig(prevScopedSubs);
+
+  let mergedSubParts: SiteSubPart[] = prevSubCache;
+  if (options?.replaceExistingMainParts) {
+    mergedSubParts = taggedExpandedSubs;
+  } else if (isMultiCodeScope) {
+    mergedSubParts =
+      taggedExpandedSubs.length > 0
+        ? [...otherCodeSubs, ...taggedExpandedSubs]
+        : prevSubCache;
+  } else {
+    mergedSubParts = taggedExpandedSubs.length > 0 ? taggedExpandedSubs : prevSubCache;
+  }
 
   if (hasSubChanges) {
     // 何件の付属部品に日付・構成変更・ステータス変更があったか算出
-    const prevMap = new Map(prevSubCache.map((s) => [`${s.fittingNo || ''}|${s.partCode}|${s.partName}`, s]));
+    const prevMap = new Map(prevScopedSubs.map((s) => [`${s.fittingNo || ''}|${s.partCode}|${s.partName}`, s]));
     let diffCount = 0;
     let statusDiffCount = 0;
-    for (const ns of expanded.subParts) {
+    for (const ns of taggedExpandedSubs) {
       const old = prevMap.get(`${ns.fittingNo || ''}|${ns.partCode}|${ns.partName}`);
       if (
         !old ||
@@ -646,9 +888,9 @@ export function mergeInventorySyncWithSite(
         }
       }
     }
-    changedSubPartsCount = expanded.subParts.length > 0 ? Math.max(diffCount, 1) : prevSubCache.length;
+    changedSubPartsCount = taggedExpandedSubs.length > 0 ? Math.max(diffCount, 1) : prevScopedSubs.length;
     changedSubStatusesCount = statusDiffCount;
-    siteLevelUpdates.subPartsCache = expanded.subParts;
+    siteLevelUpdates.subPartsCache = mergedSubParts;
     hasChanges = true;
   }
 
@@ -660,6 +902,8 @@ export function mergeInventorySyncWithSite(
     ? {
         ...currentSite,
         ...siteLevelUpdates,
+        siteCode: siteLevelUpdates.siteCode !== undefined ? siteLevelUpdates.siteCode : (currentSite.siteCode || nextPrimaryCode),
+        siteCodes: siteLevelUpdates.siteCodes !== undefined ? siteLevelUpdates.siteCodes : (nextSiteCodes.length > 0 ? nextSiteCodes : currentSite.siteCodes),
         mainParts: nextMainParts,
         status: nextSiteStatus,
       }
@@ -686,7 +930,7 @@ export function mergeInventorySyncWithSite(
   if (changedSubStatusesCount > 0) {
     summaryParts.push(`付属部品の入出庫ステータスを更新 (${changedSubStatusesCount}件)`);
   } else if (changedSubPartsCount > 0) {
-    summaryParts.push(`付属部品の入出庫情報を更新 (${expanded.subParts.length}件)`);
+    summaryParts.push(`付属部品の入出庫情報を更新 (${taggedExpandedSubs.length}件)`);
   }
   if (summaryParts.length === 0 && changedMainMetaCount > 0) {
     summaryParts.push(`建具番号・型番を同期 (${changedMainMetaCount}件)`);
@@ -696,11 +940,7 @@ export function mergeInventorySyncWithSite(
     isFallback: false,
     hasChanges,
     updatedSite,
-    subParts: options?.replaceExistingMainParts
-      ? expanded.subParts
-      : expanded.subParts.length > 0
-        ? expanded.subParts
-        : prevSubCache,
+    subParts: mergedSubParts,
     changedMainDatesCount,
     changedMainStatusesCount,
     changedMainMetaCount,
@@ -768,15 +1008,17 @@ export function parseEventStartMsJst(evt: Pick<CalendarEvent, 'start' | 'isAllDa
  */
 export function getSiteLinkedEvents(site: Site, allEvents: CalendarEvent[] = []): CalendarEvent[] {
   if (!site || !Array.isArray(allEvents) || allEvents.length === 0) return [];
-  const siteCodeNorm = (site.siteCode || '').trim().toLowerCase();
+  const siteCodesLower = getSiteCodes(site).map((c) => c.toLowerCase());
   const siteNameNorm = (site.siteName || '').trim();
 
   return allEvents
     .filter((e) => {
       if (e.siteId && String(e.siteId) === String(site.id)) return true;
-      if (e.siteCode && siteCodeNorm && e.siteCode.trim().toLowerCase() === siteCodeNorm) return true;
+      const evtCodeLower = (e.siteCode || '').trim().toLowerCase();
+      if (evtCodeLower && siteCodesLower.includes(evtCodeLower)) return true;
       if (e.type === 'construction') {
-        if (siteCodeNorm && e.title && e.title.toLowerCase().includes(siteCodeNorm)) return true;
+        const titleLower = (e.title || '').toLowerCase();
+        if (siteCodesLower.some((code) => titleLower.includes(code))) return true;
         if (siteNameNorm && e.title && e.title.includes(siteNameNorm)) return true;
       }
       return false;
@@ -832,6 +1074,7 @@ export interface SubPartFittingGroup {
   key: string;
   fittingNo: string;
   label: string;
+  sourceSiteCode?: string;
   mainPartSummary?: string;
   matchedMainPart: boolean;
   items: SiteSubPart[];
@@ -852,6 +1095,29 @@ export function normalizeFittingKey(raw?: string | null): string {
     .toUpperCase();
 }
 
+export function buildScopedFittingKey(fittingKey: string, sourceSiteCode?: string, scopeByCode: boolean = false): string {
+  if (!fittingKey) return '';
+  const code = (sourceSiteCode || '').trim().toUpperCase();
+  if (scopeByCode && code) {
+    return `${code}::${fittingKey}`;
+  }
+  return fittingKey;
+}
+
+export function hasMultipleSourceSiteCodes(
+  mainParts: SiteMainPart[] = [],
+  subParts: SiteSubPart[] = []
+): boolean {
+  const codes = new Set<string>();
+  for (const mp of mainParts) {
+    if (mp.sourceSiteCode && mp.sourceSiteCode.trim()) codes.add(mp.sourceSiteCode.trim().toUpperCase());
+  }
+  for (const sp of subParts) {
+    if (sp.sourceSiteCode && sp.sourceSiteCode.trim()) codes.add(sp.sourceSiteCode.trim().toUpperCase());
+  }
+  return codes.size > 1;
+}
+
 function resolveSubPartFittingNo(sub: SiteSubPart): string {
   const direct = String(
     sub.fittingNo || (sub as any).tateguNo || (sub as any).建具番号 || (sub as any).建具符号 || ''
@@ -864,7 +1130,8 @@ function resolveSubPartFittingNo(sub: SiteSubPart): string {
 }
 
 /**
- * 付属部品一覧を建具符号（fittingNo）ごとにグループ化し、主要部品の並び順に合わせて整理する
+ * 付属部品一覧を建具符号（fittingNo）ごとにグループ化し、主要部品の並び順に合わせて整理する。
+ * 複数の現場コードが混在する場合はコード×建具符号単位で衝突せずに分離する。
  */
 export function groupSubPartsByFitting(
   subParts: SiteSubPart[],
@@ -872,37 +1139,45 @@ export function groupSubPartsByFitting(
 ): SubPartFittingGroup[] {
   if (!Array.isArray(subParts) || subParts.length === 0) return [];
 
+  const scopeByCode = hasMultipleSourceSiteCodes(mainParts, subParts);
   const mainOrder: string[] = [];
-  const mainMetaByKey = new Map<string, { label: string; summary: string }>();
+  const mainMetaByKey = new Map<string, { label: string; summary: string; sourceSiteCode?: string }>();
 
   mainParts.forEach((mp, idx) => {
     const rawFit = String(mp.fittingNo || '').trim() || getFittingLabel(mp, idx, mainParts.length);
-    const key = normalizeFittingKey(rawFit);
+    const fitKey = normalizeFittingKey(rawFit);
+    const key = buildScopedFittingKey(fitKey, mp.sourceSiteCode, scopeByCode);
     if (!key) return;
     if (!mainMetaByKey.has(key)) {
       mainOrder.push(key);
       mainMetaByKey.set(key, {
         label: rawFit,
         summary: cleanPartName(mp.partName || ''),
+        sourceSiteCode: mp.sourceSiteCode ? mp.sourceSiteCode.trim().toUpperCase() : undefined,
       });
     }
   });
 
-  const bucketMap = new Map<string, { fittingNo: string; items: SiteSubPart[] }>();
-  const unassignedItems: SiteSubPart[] = [];
+  const bucketMap = new Map<string, { fittingNo: string; sourceSiteCode?: string; items: SiteSubPart[] }>();
+  const unassignedByCode = new Map<string, SiteSubPart[]>();
 
   for (const sub of subParts) {
     const fNo = resolveSubPartFittingNo(sub);
-    const key = normalizeFittingKey(fNo);
+    const fitKey = normalizeFittingKey(fNo);
+    const srcCode = sub.sourceSiteCode ? sub.sourceSiteCode.trim().toUpperCase() : undefined;
+    const key = buildScopedFittingKey(fitKey, srcCode, scopeByCode);
     if (!key) {
-      unassignedItems.push(sub);
+      const uKey = scopeByCode && srcCode ? srcCode : '__all__';
+      const arr = unassignedByCode.get(uKey) || [];
+      arr.push(sub);
+      unassignedByCode.set(uKey, arr);
       continue;
     }
     const existing = bucketMap.get(key);
     if (existing) {
       existing.items.push(sub);
     } else {
-      bucketMap.set(key, { fittingNo: fNo, items: [sub] });
+      bucketMap.set(key, { fittingNo: fNo, sourceSiteCode: srcCode, items: [sub] });
     }
   }
 
@@ -912,7 +1187,8 @@ export function groupSubPartsByFitting(
     label: string,
     items: SiteSubPart[],
     matchedMainPart: boolean,
-    mainPartSummary?: string
+    mainPartSummary?: string,
+    sourceSiteCode?: string
   ): SubPartFittingGroup => {
     let stockOut = 0;
     let stockIn = 0;
@@ -927,6 +1203,7 @@ export function groupSubPartsByFitting(
       key,
       fittingNo,
       label,
+      sourceSiteCode,
       mainPartSummary,
       matchedMainPart,
       items,
@@ -949,7 +1226,15 @@ export function groupSubPartsByFitting(
     consumedKeys.add(key);
     const meta = mainMetaByKey.get(key);
     groups.push(
-      buildGroup(key, meta?.label || bucket.fittingNo, meta?.label || bucket.fittingNo, bucket.items, true, meta?.summary)
+      buildGroup(
+        key,
+        meta?.label || bucket.fittingNo,
+        meta?.label || bucket.fittingNo,
+        bucket.items,
+        true,
+        meta?.summary,
+        meta?.sourceSiteCode || bucket.sourceSiteCode
+      )
     );
   }
 
@@ -959,12 +1244,24 @@ export function groupSubPartsByFitting(
     .sort((a, b) => a[1].fittingNo.localeCompare(b[1].fittingNo, 'ja', { numeric: true }));
 
   for (const [key, bucket] of extraEntries) {
-    groups.push(buildGroup(key, bucket.fittingNo, bucket.fittingNo, bucket.items, false));
+    groups.push(buildGroup(key, bucket.fittingNo, bucket.fittingNo, bucket.items, false, undefined, bucket.sourceSiteCode));
   }
 
   // 3. 建具符号が付いていない共通付属部品
-  if (unassignedItems.length > 0) {
-    groups.push(buildGroup('__unassigned__', '', '建具符号なし（共通）', unassignedItems, false));
+  for (const [uKey, items] of unassignedByCode.entries()) {
+    if (items.length === 0) continue;
+    const srcCode = uKey === '__all__' ? undefined : uKey;
+    groups.push(
+      buildGroup(
+        srcCode ? `__unassigned__::${srcCode}` : '__unassigned__',
+        '',
+        srcCode ? `建具符号なし（共通 · ${srcCode}）` : '建具符号なし（共通）',
+        items,
+        false,
+        undefined,
+        srcCode
+      )
+    );
   }
 
   return groups;
