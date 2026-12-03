@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useRef } from 'react';
+import React, { useState, useEffect, useRef, Suspense, lazy } from 'react';
 import { 
   Folder, 
   File, 
@@ -33,6 +33,8 @@ import {
   setCachedPreviewBlob,
 } from '../utils/filePreviewCache';
 import { PreviewLoadingState } from './preview/PreviewLoadingState';
+
+const PdfViewer = lazy(() => import('./preview/PdfViewer').then((m) => ({ default: m.PdfViewer })));
 
 interface ExternalFile {
   name: string;
@@ -263,7 +265,8 @@ export default function FileManager({
     const isImg = PREVIEW_IMAGE_EXTS.includes(previewFile.extension);
     const isPdf = previewFile.extension === 'pdf';
     const isText = PREVIEW_TEXT_EXTS.includes(previewFile.extension);
-    if (!isImg && !isPdf && !isText) {
+    // PDF は共通 PdfViewer（pdfjs-dist Canvas描画）側でキャッシュ・進捗管理を行うためここではスキップ
+    if (isPdf || (!isImg && !isText)) {
       setPreviewLoading(false);
       return () => {
         isMounted = false;
@@ -1130,20 +1133,43 @@ export default function FileManager({
             </div>
 
             {/* モーダルコンテンツ */}
-            <div className="flex-1 bg-slate-100 p-6 overflow-auto flex items-center justify-center">
-              {previewLoading ? (
+            <div
+              className={`flex-1 flex flex-col min-h-0 ${
+                previewFile.extension === 'pdf'
+                  ? 'bg-slate-200/80 overflow-hidden'
+                  : 'bg-slate-100 p-6 overflow-auto items-center justify-center'
+              }`}
+            >
+              {previewFile.extension === 'pdf' ? (
+                <Suspense
+                  fallback={
+                    <PreviewLoadingState
+                      title="PDFビューアーを起動中..."
+                      subtitle="必要なモジュールを読み込んでいます"
+                      accentClass="text-rose-600"
+                      barClass="bg-rose-600"
+                    />
+                  }
+                >
+                  <PdfViewer
+                    url={getFileUrl(previewFile)}
+                    fileName={previewFile.name}
+                    cacheKey={getPreviewCacheKey(previewFile)}
+                    onDownload={() => handleDownload(previewFile)}
+                    className="w-full h-full"
+                  />
+                </Suspense>
+              ) : previewLoading ? (
                 <PreviewLoadingState
                   title={
-                    previewFile.extension === 'pdf'
-                      ? 'PDFを読み込み中...'
-                      : PREVIEW_IMAGE_EXTS.includes(previewFile.extension)
+                    PREVIEW_IMAGE_EXTS.includes(previewFile.extension)
                       ? '画像を読み込み中...'
                       : 'ファイルを読み込み中...'
                   }
                   subtitle="初回のみファイルを取得します（次回以降はキャッシュから即時表示）"
                   progress={previewProgress}
-                  accentClass={previewFile.extension === 'pdf' ? 'text-rose-600' : 'text-indigo-600'}
-                  barClass={previewFile.extension === 'pdf' ? 'bg-rose-600' : 'bg-indigo-600'}
+                  accentClass="text-indigo-600"
+                  barClass="bg-indigo-600"
                 />
               ) : PREVIEW_IMAGE_EXTS.includes(previewFile.extension) ? (
                 // 画像プレビュー
@@ -1152,13 +1178,6 @@ export default function FileManager({
                   alt={previewFile.name}
                   referrerPolicy="no-referrer"
                   className="max-w-full max-h-full object-contain rounded-lg shadow-sm"
-                />
-              ) : previewFile.extension === 'pdf' ? (
-                // PDFプレビュー (iframe)
-                <iframe
-                  src={previewBlobUrl || getFileUrl(previewFile) || undefined}
-                  className="w-full h-full border-none rounded-lg bg-white shadow-sm"
-                  title="PDFプレビュー"
                 />
               ) : PREVIEW_TEXT_EXTS.includes(previewFile.extension) && previewContent !== null ? (
                 // テキストプレビュー

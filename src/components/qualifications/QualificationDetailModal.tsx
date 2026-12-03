@@ -1,4 +1,4 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useEffect, useRef, useState, Suspense, lazy } from 'react';
 import {
   X,
   Award,
@@ -32,6 +32,9 @@ import {
 import { getUserDivisionName, getUserOfficeName } from '../../utils/masterResolver';
 import { getAvatarUrl, handleAvatarError } from '../../utils/avatar';
 import { ConfirmModal, ConfirmModalState } from '../ConfirmModal';
+import { PreviewLoadingState } from '../preview/PreviewLoadingState';
+
+const PdfViewer = lazy(() => import('../preview/PdfViewer').then((m) => ({ default: m.PdfViewer })));
 
 interface QualificationDetailModalProps {
   record: UserQualification | null;
@@ -68,6 +71,7 @@ export const QualificationDetailModal: React.FC<QualificationDetailModalProps> =
 }) => {
   const [previewState, setPreviewState] = useState<{
     file: QualificationFile;
+    blob: Blob;
     blobUrl: string;
     kind: 'pdf' | 'image';
   } | null>(null);
@@ -133,10 +137,10 @@ export const QualificationDetailModal: React.FC<QualificationDetailModalProps> =
         throw new Error(errData.error || `ファイルの取得に失敗しました (${res.status})`);
       }
       const blob = await res.blob();
-      const blobUrl = URL.createObjectURL(blob);
+      const blobUrl = kind === 'image' ? URL.createObjectURL(blob) : '';
       setPreviewState((prev) => {
         if (prev?.blobUrl) URL.revokeObjectURL(prev.blobUrl);
-        return { file, blobUrl, kind };
+        return { file, blob, blobUrl, kind };
       });
     } catch (err: any) {
       setActionError(err?.message || 'プレビューの読み込みに失敗しました。');
@@ -644,7 +648,7 @@ export const QualificationDetailModal: React.FC<QualificationDetailModalProps> =
                     プレビューを閉じる
                   </button>
                 </div>
-                <div className="p-3 bg-slate-800/5 flex justify-center">
+                <div className={previewState.kind === 'image' ? 'p-3 bg-slate-800/5 flex justify-center' : 'h-[540px] flex flex-col'}>
                   {previewState.kind === 'image' ? (
                     <img
                       src={previewState.blobUrl}
@@ -652,11 +656,23 @@ export const QualificationDetailModal: React.FC<QualificationDetailModalProps> =
                       className="max-h-[460px] w-auto object-contain rounded-lg shadow-sm bg-white"
                     />
                   ) : (
-                    <iframe
-                      src={previewState.blobUrl}
-                      title={previewState.file.fileName}
-                      className="w-full h-[500px] rounded-lg border border-slate-200 bg-white"
-                    />
+                    <Suspense
+                      fallback={
+                        <PreviewLoadingState
+                          title="PDFビューアーを起動中..."
+                          subtitle="必要なモジュールを読み込んでいます"
+                          accentClass="text-rose-600"
+                          barClass="bg-rose-600"
+                        />
+                      }
+                    >
+                      <PdfViewer
+                        blob={previewState.blob}
+                        fileName={previewState.file.fileName}
+                        onDownload={() => handleDownloadFile(previewState.file)}
+                        className="w-full h-full"
+                      />
+                    </Suspense>
                   )}
                 </div>
               </div>

@@ -4,10 +4,10 @@
  * その日の何番目のバージョンかを示すデイリー番号 (#1, #2, ...) を更新してください。
  */
 export const APP_VERSION = {
-  version: '2026.12.01.8',
-  date: '2026-12-01',
-  releaseNumber: 8,
+  version: '2026.12.03.1',
+  date: '2026-12-03',
+  releaseNumber: 1,
   timeZone: 'Asia/Tokyo (JST)',
-  display: 'v2026.12.01 #8 (JST)',
-  description: '現場管理：在庫同期時の無変更バナー非表示、新規登録時「未着手」維持および施工スケジュール乗り込み前後での「予定済／施工中」自動判定、EG担当・検査担当への入力担当者自動割当の廃止（初期値空白化）'
+  display: 'v2026.12.03 #1 (JST)',
+  description: 'PDFプレビューをpdfjs-distによるCanvas直接描画方式へ刷新し全4箇所（ファイルプレビュー・文書管理・ファイル管理・資格管理）を統一（WEB越し・モバイル・PWA環境での表示対応）'
 } as const;

@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useRef, useMemo } from 'react';
+import React, { useState, useEffect, useRef, useMemo, Suspense, lazy } from 'react';
 import { 
   Folder, 
   FolderPlus, 
@@ -56,6 +56,8 @@ import {
   getCachedPreviewEntry,
 } from '../utils/filePreviewCache';
 import { PreviewLoadingState } from './preview/PreviewLoadingState';
+
+const PdfViewer = lazy(() => import('./preview/PdfViewer').then((m) => ({ default: m.PdfViewer })));
 
 interface DocumentManagerProps {
   currentUser: User;
@@ -803,7 +805,8 @@ export default function DocumentManager({
     const isImg = PREVIEW_IMAGE_EXTS.includes(previewFile.ext);
     const isPdf = previewFile.ext === 'pdf';
     const isText = PREVIEW_TEXT_EXTS.includes(previewFile.ext);
-    if (!isImg && !isPdf && !isText) {
+    // PDF は共通 PdfViewer（pdfjs-dist Canvas描画）側でキャッシュ・進捗管理を行うためここではスキップ
+    if (isPdf || (!isImg && !isText)) {
       setPreviewLoading(false);
       return () => {
         isMounted = false;
@@ -2418,32 +2421,49 @@ export default function DocumentManager({
               </div>
             </div>
 
-            <div className="flex-1 p-4 overflow-auto flex items-center justify-center bg-slate-100/60 min-h-[300px]">
-              {previewLoading ? (
+            <div
+              className={`flex-1 flex flex-col min-h-[300px] ${
+                previewFile.ext === 'pdf'
+                  ? 'overflow-hidden bg-slate-200/80'
+                  : 'p-4 overflow-auto items-center justify-center bg-slate-100/60'
+              }`}
+            >
+              {previewFile.ext === 'pdf' ? (
+                <Suspense
+                  fallback={
+                    <PreviewLoadingState
+                      title="PDFビューアーを起動中..."
+                      subtitle="必要なモジュールを読み込んでいます"
+                      accentClass="text-rose-600"
+                      barClass="bg-rose-600"
+                    />
+                  }
+                >
+                  <PdfViewer
+                    url={previewFile.url}
+                    fileName={previewFile.name}
+                    cacheKey={previewFile.fileId ? `doc:${previewFile.fileId}` : undefined}
+                    onDownload={handleDownloadPreviewedFile}
+                    className="w-full h-full sm:h-[75vh]"
+                  />
+                </Suspense>
+              ) : previewLoading ? (
                 <PreviewLoadingState
                   title={
-                    previewFile.ext === 'pdf'
-                      ? 'PDFを読み込み中...'
-                      : PREVIEW_IMAGE_EXTS.includes(previewFile.ext)
+                    PREVIEW_IMAGE_EXTS.includes(previewFile.ext)
                       ? '画像を読み込み中...'
                       : 'ファイルを読み込み中...'
                   }
                   subtitle="初回のみファイルを取得します（次回以降はキャッシュから即時表示）"
                   progress={previewProgress}
-                  accentClass={previewFile.ext === 'pdf' ? 'text-rose-600' : 'text-indigo-600'}
-                  barClass={previewFile.ext === 'pdf' ? 'bg-rose-600' : 'bg-indigo-600'}
+                  accentClass="text-indigo-600"
+                  barClass="bg-indigo-600"
                 />
               ) : PREVIEW_IMAGE_EXTS.includes(previewFile.ext) ? (
                 <img
                   src={previewBlobUrl || previewFile.url}
                   alt={previewFile.name}
                   className="max-w-full max-h-[70vh] object-contain rounded-lg shadow-xs"
-                />
-              ) : previewFile.ext === 'pdf' ? (
-                <iframe
-                  src={previewBlobUrl || previewFile.url}
-                  title={previewFile.name}
-                  className="w-full h-[70vh] rounded-lg border border-slate-200 bg-white"
                 />
               ) : PREVIEW_TEXT_EXTS.includes(previewFile.ext) ? (
                 <pre className="w-full h-[70vh] p-4 bg-white rounded-lg border border-slate-200 text-xs text-slate-700 font-mono overflow-auto whitespace-pre-wrap leading-relaxed">
