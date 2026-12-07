@@ -1,5 +1,5 @@
 import React, { useState, useEffect, useRef, useMemo } from 'react';
-import { Search, Bell, Menu, Phone, FileText, Monitor, Calendar as CalendarIcon, MessageSquare, CheckCheck, ChevronRight, X, Smartphone, Users, MessageCircle, Palette, Check, Pin, ShieldAlert, Type, Undo2, Minimize2, Bookmark, Trash2, Share2, ExternalLink, Layers, FolderKanban } from 'lucide-react';
+import { Search, Bell, Menu, Phone, FileText, Monitor, Calendar as CalendarIcon, MessageSquare, CheckCheck, ChevronRight, X, Smartphone, Users, MessageCircle, Palette, Check, Pin, ShieldAlert, Type, Undo2, Minimize2, Bookmark, Trash2, Share2, ExternalLink, Layers, FolderKanban, RefreshCw, AlertCircle, WifiOff } from 'lucide-react';
 import { User, Memo, WorkflowApplication, BoardTopic, CalendarEvent, ChatRoom, Post, DailyReport, SafetyConfirmationEvent, SafetyConfirmationResponse, UserBookmarkCategory, UserBookmarkItem } from '../types';
 import { getAvatarUrl, handleAvatarError } from '../utils/avatar';
 import { AppTab } from './Sidebar';
@@ -118,7 +118,30 @@ interface HeaderProps {
   onToggleMobileMenu?: () => void;
   onUpdateUser?: (user: User) => void;
   activeTab?: AppTab;
+  fetchErrors?: Record<string, string>;
+  apiHealthMap?: Record<string, { status: 'ok' | 'error'; message?: string; updatedAt: string }>;
+  isBrowserOnline?: boolean;
+  isRetryingSync?: boolean;
+  onRetrySync?: () => void;
 }
+
+const API_ENDPOINT_LABELS: Record<string, string> = {
+  users: 'ユーザー一覧',
+  offices: '拠点マスタ',
+  divisions: '部署マスタ',
+  positions: '役職マスタ',
+  items: '品目マスタ',
+  flows: '承認フロー',
+  masters: 'マスタデータ',
+  posts: 'タイムライン投稿',
+  events: 'カレンダー予定',
+  workflows: 'ワークフロー',
+  bulletins: '掲示板',
+  chats: 'チャット',
+  chat: 'チャット',
+  memos: '伝言メモ',
+  reports: '日報・週報',
+};
 
 function formatLocalDateStr(isoStr?: string): string {
   if (!isoStr) return '';
@@ -192,7 +215,68 @@ export function Header({
   onToggleMobileMenu,
   onUpdateUser,
   activeTab,
+  fetchErrors = {},
+  apiHealthMap = {},
+  isBrowserOnline = true,
+  isRetryingSync = false,
+  onRetrySync,
 }: HeaderProps) {
+  const [isApiStatusOpen, setIsApiStatusOpen] = useState(false);
+  const apiStatusRef = useRef<HTMLDivElement>(null);
+
+  const apiConnectionSummary = useMemo(() => {
+    const errorEntries = Object.entries(fetchErrors);
+    const trackedEntries = Object.entries(apiHealthMap);
+    const okCount = trackedEntries.filter(([, entry]) => entry?.status === 'ok').length;
+    const errorCount = errorEntries.length;
+
+    let severity: 'ok' | 'degraded' | 'offline' = 'ok';
+    if (!isBrowserOnline || (errorCount > 0 && okCount === 0)) {
+      severity = 'offline';
+    } else if (errorCount > 0) {
+      severity = 'degraded';
+    }
+
+    const latestUpdatedAt = errorEntries
+      .map(([key]) => apiHealthMap[key]?.updatedAt)
+      .filter(Boolean)
+      .sort()
+      .pop();
+
+    return {
+      severity,
+      errorEntries,
+      errorCount,
+      okCount,
+      latestUpdatedAt,
+    };
+  }, [fetchErrors, apiHealthMap, isBrowserOnline]);
+
+  // 正常復旧時は詳細ポップオーバーも自動で閉じる
+  useEffect(() => {
+    if (apiConnectionSummary.severity === 'ok' && isApiStatusOpen) {
+      setIsApiStatusOpen(false);
+    }
+  }, [apiConnectionSummary.severity, isApiStatusOpen]);
+
+  // ポップオーバー外クリック・Escキーで閉じる
+  useEffect(() => {
+    if (!isApiStatusOpen) return;
+    const handleOutside = (e: MouseEvent) => {
+      if (apiStatusRef.current && !apiStatusRef.current.contains(e.target as Node)) {
+        setIsApiStatusOpen(false);
+      }
+    };
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setIsApiStatusOpen(false);
+    };
+    document.addEventListener('mousedown', handleOutside);
+    document.addEventListener('keydown', handleKeyDown);
+    return () => {
+      document.removeEventListener('mousedown', handleOutside);
+      document.removeEventListener('keydown', handleKeyDown);
+    };
+  }, [isApiStatusOpen]);
   const [isOpen, setIsOpen] = useState<boolean>(() => {
     try {
       return localStorage.getItem('app_notification_popover_open') === 'true';
@@ -1135,7 +1219,7 @@ export function Header({
           <div
             onClick={() => onSelectTab && onSelectTab('mypage')}
             className="flex items-center gap-2 cursor-pointer select-none hover:opacity-90 transition-opacity relative group/teranago-logo shrink-0"
-            title={`マイページへ (TERAPO ${APP_VERSION.display})`}
+            aria-label="マイページへ"
           >
             <div className="w-8 h-8 bg-indigo-600 rounded-lg flex items-center justify-center shadow-xs shrink-0">
               <span className="text-white font-bold text-lg leading-none">T</span>
@@ -1144,7 +1228,7 @@ export function Header({
               <span className="text-xl font-bold tracking-tight text-slate-800 hidden lg:block">
                 TERA<span className="text-indigo-600">PO</span>
               </span>
-              {/* バージョン表示ツールチップ（マウスオーバーで表示） */}
+              {/* バージョン表示ツールチップ（黒背景のみ・マウスオーバーで表示） */}
               <div className="absolute left-0 top-full mt-2 hidden group-hover/teranago-logo:flex items-center gap-1.5 px-2.5 py-1 bg-slate-900/95 text-white text-[11px] font-medium rounded-md shadow-xl border border-slate-700/60 backdrop-blur-xs whitespace-nowrap z-50 pointer-events-none transition-all duration-150 animate-in fade-in slide-in-from-top-1">
                 <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 animate-pulse"></span>
                 <span className="font-semibold text-emerald-300">{APP_VERSION.display}</span>
@@ -1152,6 +1236,149 @@ export function Header({
               </div>
             </div>
           </div>
+
+          {/* DB/API 接続異常インジケーター（平常時は非表示／完全不通=赤・一部不通=黄／クリックで詳細） */}
+          {apiConnectionSummary.severity !== 'ok' && (
+            <div className="relative flex items-center" ref={apiStatusRef}>
+              <button
+                type="button"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  setIsApiStatusOpen((prev) => !prev);
+                }}
+                aria-label={
+                  apiConnectionSummary.severity === 'offline'
+                    ? 'サーバー・DB接続エラー（詳細を確認）'
+                    : `一部APIで接続エラー（${apiConnectionSummary.errorCount}件・詳細を確認）`
+                }
+                aria-expanded={isApiStatusOpen}
+                className={`relative w-6 h-6 rounded-full flex items-center justify-center transition-colors cursor-pointer ${
+                  apiConnectionSummary.severity === 'offline'
+                    ? 'hover:bg-rose-100/80'
+                    : 'hover:bg-amber-100/80'
+                }`}
+              >
+                <span
+                  className={`absolute inline-flex h-3 w-3 rounded-full opacity-75 animate-ping ${
+                    apiConnectionSummary.severity === 'offline' ? 'bg-rose-400' : 'bg-amber-400'
+                  }`}
+                />
+                <span
+                  className={`relative inline-flex h-2.5 w-2.5 rounded-full ring-2 ring-white shadow-xs ${
+                    apiConnectionSummary.severity === 'offline' ? 'bg-rose-500' : 'bg-amber-400'
+                  }`}
+                />
+              </button>
+
+              {isApiStatusOpen && (
+                <div
+                  onClick={(e) => e.stopPropagation()}
+                  className="absolute left-0 top-full mt-2.5 w-[min(92vw,390px)] bg-white rounded-2xl shadow-2xl border border-slate-200/90 z-50 overflow-hidden animate-in fade-in slide-in-from-top-1 duration-150"
+                >
+                  {/* ステータスヘッダー */}
+                  <div
+                    className={`px-4 py-3 border-b flex items-start justify-between gap-2 ${
+                      apiConnectionSummary.severity === 'offline'
+                        ? 'bg-rose-50 border-rose-200 text-rose-900'
+                        : 'bg-amber-50 border-amber-200 text-amber-900'
+                    }`}
+                  >
+                    <div className="flex items-start gap-2 min-w-0">
+                      {apiConnectionSummary.severity === 'offline' ? (
+                        <WifiOff className="w-4 h-4 text-rose-600 shrink-0 mt-0.5" />
+                      ) : (
+                        <AlertCircle className="w-4 h-4 text-amber-600 shrink-0 mt-0.5" />
+                      )}
+                      <div className="min-w-0">
+                        <p className="text-xs font-bold leading-snug">
+                          {!isBrowserOnline
+                            ? 'ネットワークに接続されていません（オフライン）'
+                            : apiConnectionSummary.severity === 'offline'
+                            ? `サーバー・DBと完全に接続できません (${apiConnectionSummary.errorCount}件)`
+                            : `一部のAPIでデータ同期エラー (${apiConnectionSummary.errorCount}件)`}
+                        </p>
+                        <div className="flex items-center gap-2 mt-0.5 text-[10px] opacity-80 flex-wrap">
+                          <span>不通: {apiConnectionSummary.errorCount}系統</span>
+                          {apiConnectionSummary.okCount > 0 && (
+                            <span>/ 正常: {apiConnectionSummary.okCount}系統</span>
+                          )}
+                          {apiConnectionSummary.latestUpdatedAt && (
+                            <span>・最終検知 {apiConnectionSummary.latestUpdatedAt} (JST)</span>
+                          )}
+                        </div>
+                      </div>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => setIsApiStatusOpen(false)}
+                      className="p-1 rounded-lg hover:bg-black/5 transition-colors cursor-pointer shrink-0"
+                      aria-label="閉じる"
+                    >
+                      <X className="w-4 h-4" />
+                    </button>
+                  </div>
+
+                  {/* エラー詳細リスト */}
+                  <div className="px-4 py-3 space-y-2.5 max-h-72 overflow-y-auto">
+                    <p className="text-[11px] text-slate-600 leading-relaxed">
+                      {!isBrowserOnline
+                        ? '端末のインターネット接続が切れています。通信環境を確認のうえ再試行してください。'
+                        : 'データの取得に失敗しました。APIサーバーまたはデータベースの接続状態を確認してください。'}
+                    </p>
+
+                    {apiConnectionSummary.errorEntries.length > 0 && (
+                      <ul className="space-y-1.5">
+                        {apiConnectionSummary.errorEntries.map(([key, msg]) => (
+                          <li
+                            key={key}
+                            className={`rounded-xl px-3 py-2 border text-[11px] leading-relaxed ${
+                              apiConnectionSummary.severity === 'offline'
+                                ? 'bg-rose-50/60 border-rose-200/70 text-rose-900'
+                                : 'bg-amber-50/60 border-amber-200/70 text-amber-950'
+                            }`}
+                          >
+                            <div className="flex items-center justify-between gap-2 mb-0.5">
+                              <span className="font-bold">
+                                {API_ENDPOINT_LABELS[key] || key}
+                              </span>
+                              <span className="font-mono text-[10px] opacity-70">{key}</span>
+                            </div>
+                            <p className="text-[11px] break-words opacity-90">{msg}</p>
+                          </li>
+                        ))}
+                      </ul>
+                    )}
+                  </div>
+
+                  {/* アクションフッター */}
+                  <div className="px-4 py-2.5 bg-slate-50 border-t border-slate-100 flex items-center justify-end gap-2">
+                    <button
+                      type="button"
+                      onClick={() => setIsApiStatusOpen(false)}
+                      className="px-3 py-1.5 text-xs font-semibold text-slate-600 hover:bg-slate-200/70 rounded-lg transition-colors cursor-pointer whitespace-nowrap"
+                    >
+                      閉じる
+                    </button>
+                    {onRetrySync && (
+                      <button
+                        type="button"
+                        disabled={isRetryingSync}
+                        onClick={() => onRetrySync()}
+                        className={`px-3 py-1.5 text-white rounded-lg text-xs font-bold transition-colors flex items-center gap-1.5 shadow-2xs cursor-pointer disabled:opacity-60 whitespace-nowrap ${
+                          apiConnectionSummary.severity === 'offline'
+                            ? 'bg-rose-600 hover:bg-rose-700'
+                            : 'bg-amber-600 hover:bg-amber-700'
+                        }`}
+                      >
+                        <RefreshCw className={`w-3.5 h-3.5 ${isRetryingSync ? 'animate-spin' : ''}`} />
+                        <span>{isRetryingSync ? '再接続中...' : '再試行'}</span>
+                      </button>
+                    )}
+                  </div>
+                </div>
+              )}
+            </div>
+          )}
         </div>
 
         {/* Search area */}

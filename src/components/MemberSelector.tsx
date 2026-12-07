@@ -37,7 +37,11 @@ export interface MemberSelectorProps {
   placeholder?: string;
   className?: string;
   defaultExpanded?: boolean;
+  defaultOfficeFilter?: string;
   defaultDivisionFilter?: string;
+  onOfficeFilterChange?: (office: string) => void;
+  onDivisionFilterChange?: (division: string) => void;
+  headerAction?: React.ReactNode;
 }
 
 export const MemberSelector: React.FC<MemberSelectorProps> = ({
@@ -50,12 +54,17 @@ export const MemberSelector: React.FC<MemberSelectorProps> = ({
   label = 'メンバー選択',
   className = '',
   defaultExpanded = false,
+  defaultOfficeFilter,
   defaultDivisionFilter,
+  onOfficeFilterChange,
+  onDivisionFilterChange,
+  headerAction,
 }) => {
   // 絞り込みフィルター状態（マスターIDまたは未登録文字列 / 'all'）
   const [selectedOffice, setSelectedOffice] = useState<string>('all');
   const [selectedDivision, setSelectedDivision] = useState<string>('all');
   const [searchQuery, setSearchQuery] = useState<string>('');
+  const hasManualOfficeChangeRef = useRef(false);
   const hasManualDivisionChangeRef = useRef(false);
   
   // 全拠点以下のメンバー選択エリアのトグル状態
@@ -102,11 +111,37 @@ export const MemberSelector: React.FC<MemberSelectorProps> = ({
     return Array.from(map.entries()).map(([id, label]) => ({ id, label }));
   }, [divisions, allUsers]);
 
-  // 初期部署フィルター指定（例: '工務'）がある場合にマスターID主軸で初期選択を自動適用
+  // 初期拠点フィルター指定がある場合にマスターID主軸で初期選択を自動適用
+  useEffect(() => {
+    if (!defaultOfficeFilter || hasManualOfficeChangeRef.current) return;
+    const target = defaultOfficeFilter.trim();
+    if (!target || target === 'all' || target === '全社' || target === '全拠点' || target === 'すべての拠点') return;
+
+    const resolved = resolveOffice(target, offices);
+    if (resolved && officeOptions.some(opt => opt.id === String(resolved.id))) {
+      setSelectedOffice(String(resolved.id));
+      return;
+    }
+
+    const targetId = resolveOfficeId(target, offices);
+    if (targetId && officeOptions.some(opt => opt.id === targetId)) {
+      setSelectedOffice(targetId);
+      return;
+    }
+
+    const byOption = officeOptions.find(
+      opt => opt.id === target || opt.label === target || opt.label.includes(target)
+    );
+    if (byOption) {
+      setSelectedOffice(byOption.id);
+    }
+  }, [defaultOfficeFilter, offices, officeOptions]);
+
+  // 初期部署フィルター指定（例: '工務', '保守'）がある場合にマスターID主軸で初期選択を自動適用
   useEffect(() => {
     if (!defaultDivisionFilter || hasManualDivisionChangeRef.current) return;
     const target = defaultDivisionFilter.trim();
-    if (!target) return;
+    if (!target || target === 'all' || target === '全部署' || target === 'すべての部署') return;
 
     const resolved = resolveDivision(target, divisions);
     if (resolved && divisionOptions.some(opt => opt.id === String(resolved.id))) {
@@ -115,8 +150,15 @@ export const MemberSelector: React.FC<MemberSelectorProps> = ({
     }
 
     const byMasterMatch = divisions.find(d => {
-      const codeUpper = (d.code || '').toUpperCase();
+      const idLower = String(d.id || '').trim().toLowerCase();
+      const codeUpper = (d.code || '').trim().toUpperCase();
       if (target === '工務' && (codeUpper === 'KOMU' || codeUpper === 'CON')) return true;
+      if (
+        target === '保守' &&
+        (idLower === 'div-5' || codeUpper === 'DIV-005' || codeUpper.startsWith('MAINT') || codeUpper.includes('SERVICE'))
+      ) {
+        return true;
+      }
       return d.name?.includes(target) || String(d.id) === target;
     });
     if (byMasterMatch && divisionOptions.some(opt => opt.id === String(byMasterMatch.id))) {
@@ -226,15 +268,18 @@ export const MemberSelector: React.FC<MemberSelectorProps> = ({
           </span>
         </div>
 
-        {selectedUserIds.length > 0 && !disabled && (
-          <button
-            type="button"
-            onClick={handleClearAll}
-            className="text-[11px] font-semibold text-rose-600 hover:text-rose-700 hover:underline transition-colors cursor-pointer"
-          >
-            全選択解除
-          </button>
-        )}
+        <div className="flex items-center gap-2 flex-wrap">
+          {selectedUserIds.length > 0 && !disabled && (
+            <button
+              type="button"
+              onClick={handleClearAll}
+              className="text-[11px] font-semibold text-rose-600 hover:text-rose-700 hover:underline transition-colors cursor-pointer whitespace-nowrap"
+            >
+              全選択解除
+            </button>
+          )}
+          {headerAction}
+        </div>
       </div>
 
       {/* 選択済みメンバーのタグバッジ表示エリア */}
@@ -318,7 +363,12 @@ export const MemberSelector: React.FC<MemberSelectorProps> = ({
               <Building2 className="w-3.5 h-3.5 text-slate-400 absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none" />
               <select
                 value={selectedOffice}
-                onChange={e => setSelectedOffice(e.target.value)}
+                onChange={e => {
+                  const nextVal = e.target.value;
+                  hasManualOfficeChangeRef.current = true;
+                  setSelectedOffice(nextVal);
+                  onOfficeFilterChange?.(nextVal);
+                }}
                 disabled={disabled}
                 className="w-full text-xs pl-8 pr-3 py-1.5 bg-slate-50 border border-slate-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-indigo-500 font-medium text-slate-700"
               >
@@ -335,8 +385,10 @@ export const MemberSelector: React.FC<MemberSelectorProps> = ({
               <select
                 value={selectedDivision}
                 onChange={e => {
+                  const nextVal = e.target.value;
                   hasManualDivisionChangeRef.current = true;
-                  setSelectedDivision(e.target.value);
+                  setSelectedDivision(nextVal);
+                  onDivisionFilterChange?.(nextVal);
                 }}
                 disabled={disabled}
                 className="w-full text-xs pl-8 pr-3 py-1.5 bg-slate-50 border border-slate-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-indigo-500 font-medium text-slate-700"

@@ -197,15 +197,42 @@ const mapPostFromApi = (apiPost: any, allUsers: User[]): Post => {
   };
 };
 
-import { AlertCircle, RefreshCw, X } from 'lucide-react';
+import { X } from 'lucide-react';
 import { ConfirmModal, ConfirmModalState } from './components/ConfirmModal';
 import { InstallPwaPrompt } from './components/InstallPwaPrompt';
+
+function formatJstClockTime(date: Date = new Date()): string {
+  return new Intl.DateTimeFormat('ja-JP', {
+    timeZone: 'Asia/Tokyo',
+    hour: '2-digit',
+    minute: '2-digit',
+    second: '2-digit',
+    hour12: false,
+  }).format(date);
+}
 
 export default function App() {
   const [usersList, setUsersList] = useState<User[]>([]);
   const [fetchErrors, setFetchErrors] = useState<Record<string, string>>({});
+  const [apiHealthMap, setApiHealthMap] = useState<Record<string, { status: 'ok' | 'error'; message?: string; updatedAt: string }>>({});
+  const [isBrowserOnline, setIsBrowserOnline] = useState<boolean>(() =>
+    typeof navigator !== 'undefined' ? navigator.onLine : true
+  );
+  const [isRetryingSync, setIsRetryingSync] = useState<boolean>(false);
   const [confirmModal, setConfirmModal] = useState<ConfirmModalState>({ isOpen: false, title: '', message: '' });
   const [isMobileMenuOpen, setIsMobileMenuOpen] = useState(false);
+
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const handleOnline = () => setIsBrowserOnline(true);
+    const handleOffline = () => setIsBrowserOnline(false);
+    window.addEventListener('online', handleOnline);
+    window.addEventListener('offline', handleOffline);
+    return () => {
+      window.removeEventListener('online', handleOnline);
+      window.removeEventListener('offline', handleOffline);
+    };
+  }, []);
 
   const handleOpenConfirmModal = (options: {
     title: string;
@@ -834,18 +861,29 @@ export default function App() {
   };
 
   const handleRecordError = useCallback((key: string, message: string) => {
+    const updatedAt = formatJstClockTime();
     setFetchErrors(prev => {
       if (prev[key] === message) return prev;
       return { ...prev, [key]: message };
     });
+    setApiHealthMap(prev => {
+      const existing = prev[key];
+      if (existing?.status === 'error' && existing.message === message) return prev;
+      return { ...prev, [key]: { status: 'error', message, updatedAt } };
+    });
   }, []);
 
   const handleClearError = useCallback((key: string) => {
+    const updatedAt = formatJstClockTime();
     setFetchErrors(prev => {
       if (!prev[key]) return prev;
       const next = { ...prev };
       delete next[key];
       return next;
+    });
+    setApiHealthMap(prev => {
+      if (prev[key]?.status === 'ok') return prev;
+      return { ...prev, [key]: { status: 'ok', updatedAt } };
     });
   }, []);
 
@@ -971,7 +1009,7 @@ export default function App() {
         const processedUsers = data.map((u: any) => mapUserFromApi(u));
         const sortedUsers = sortUsersByDivision(processedUsers, divisions);
         setUsersList(sortedUsers);
-        setFetchErrors(prev => { if (!prev.users) return prev; const next = { ...prev }; delete next.users; return next; });
+        handleClearError('users');
 
         // Synchronize logged-in user with the latest data from the database
         const savedUserId = localStorage.getItem('logged_in_user_id');
@@ -998,7 +1036,7 @@ export default function App() {
       }
     } catch (err: any) {
       console.warn('Failed to load users from API:', err);
-      setFetchErrors(prev => ({ ...prev, users: `ユーザー一覧取得エラー: ${err?.message || '接続エラー'}` }));
+      handleRecordError('users', `ユーザー一覧取得エラー: ${err?.message || '接続エラー'}`);
     }
     return usersList;
   };
@@ -1351,11 +1389,11 @@ export default function App() {
           };
         });
         setEvents(mapped);
-        setFetchErrors(prev => { if (!prev.events) return prev; const next = { ...prev }; delete next.events; return next; });
+        handleClearError('events');
       }
     } catch (err: any) {
       console.warn('Failed to load events from API:', err);
-      setFetchErrors(prev => ({ ...prev, events: `カレンダー予定取得エラー: ${err?.message || '接続エラー'}` }));
+      handleRecordError('events', `カレンダー予定取得エラー: ${err?.message || '接続エラー'}`);
     }
   };
 
@@ -1465,11 +1503,11 @@ export default function App() {
         } catch (_) {}
 
         setApplications(mapped.filter((app: any) => !deletedIds.includes(app.id)));
-        setFetchErrors(prev => { if (!prev.workflows) return prev; const next = { ...prev }; delete next.workflows; return next; });
+        handleClearError('workflows');
       }
     } catch (err: any) {
       console.warn('Failed to load workflows from API:', err);
-      setFetchErrors(prev => ({ ...prev, workflows: `ワークフロー取得エラー: ${err?.message || '接続エラー'}` }));
+      handleRecordError('workflows', `ワークフロー取得エラー: ${err?.message || '接続エラー'}`);
     }
   };
 
@@ -1866,11 +1904,11 @@ export default function App() {
           return isChanged ? mergedList : prevTopics;
         });
 
-        setFetchErrors(prev => { if (!prev.bulletins) return prev; const next = { ...prev }; delete next.bulletins; return next; });
+        handleClearError('bulletins');
       }
     } catch (err: any) {
       console.warn('Failed to load bulletins from API:', err);
-      setFetchErrors(prev => ({ ...prev, bulletins: `掲示板取得エラー: ${err?.message || '接続エラー'}` }));
+      handleRecordError('bulletins', `掲示板取得エラー: ${err?.message || '接続エラー'}`);
     }
   };
 
@@ -2133,18 +2171,13 @@ export default function App() {
 
         // 成功時はエラー状態とカウンターをリセット
         chatConsecutiveErrorsRef.current = 0;
-        setFetchErrors(prev => {
-          if (!prev.chats) return prev;
-          const next = { ...prev };
-          delete next.chats;
-          return next;
-        });
+        handleClearError('chats');
       }
     } catch (err: any) {
       chatConsecutiveErrorsRef.current += 1;
       if (!isBackground) {
         console.warn('Failed to load chat rooms from API:', err);
-        setFetchErrors(prev => ({ ...prev, chats: `チャット取得エラー: ${err?.message || '接続エラー'}` }));
+        handleRecordError('chats', `チャット取得エラー: ${err?.message || '接続エラー'}`);
       } else {
         // バックグラウンド同期時（APIサーバー再起動等）は画面全体を覆う赤色エラーバナーを出さず抑制
         if (chatConsecutiveErrorsRef.current === 1 || chatConsecutiveErrorsRef.current % 10 === 0) {
@@ -2239,6 +2272,17 @@ export default function App() {
       setTimeout(() => {
         refetchTopics(latestUsers);
       }, 1500);
+    }
+  };
+
+  const handleRetrySync = async () => {
+    if (isRetryingSync) return;
+    setIsRetryingSync(true);
+    setFetchErrors({});
+    try {
+      await refetchAll();
+    } finally {
+      setIsRetryingSync(false);
     }
   };
 
@@ -4293,7 +4337,7 @@ export default function App() {
   }
 
   return (
-    <div className={`min-h-screen ${activeTab === 'chat' ? 'h-[100dvh] flex flex-col overflow-hidden sm:h-auto sm:overflow-visible sm:block' : ''} text-slate-900 font-sans selection:bg-indigo-100 selection:text-indigo-900 overflow-x-clip transition-colors duration-300`} style={{ backgroundColor: 'var(--app-bg, #f5f7fa)' }}>
+    <div className={`min-h-screen flex flex-col ${activeTab === 'chat' ? 'h-[100dvh] overflow-hidden sm:h-auto sm:overflow-visible' : ''} text-slate-900 font-sans selection:bg-indigo-100 selection:text-indigo-900 overflow-x-clip transition-colors duration-300`} style={{ backgroundColor: 'var(--app-bg, #f5f7fa)' }}>
       {isStagingEnv && <StagingDevBanner />}
       <InstallPwaPrompt />
       <Header 
@@ -4326,6 +4370,11 @@ export default function App() {
         onToggleMobileMenu={() => setIsMobileMenuOpen(prev => !prev)}
         onUpdateUser={handleUpdateUser}
         activeTab={activeTab}
+        fetchErrors={fetchErrors}
+        apiHealthMap={apiHealthMap}
+        isBrowserOnline={isBrowserOnline}
+        isRetryingSync={isRetryingSync}
+        onRetrySync={handleRetrySync}
       />
 
       {/* Mobile Navigation Drawer */}
@@ -4345,7 +4394,7 @@ export default function App() {
                   setIsMobileMenuOpen(false);
                 }}
                 className="flex items-center gap-2 cursor-pointer select-none hover:opacity-90 transition-opacity relative group/teranago-logo"
-                title={`マイページへ (TERAPO ${APP_VERSION.display})`}
+                aria-label="マイページへ"
               >
                 <div className="w-8 h-8 bg-indigo-600 rounded-lg flex items-center justify-center shadow-xs">
                   <span className="text-white font-bold text-lg leading-none">T</span>
@@ -4354,7 +4403,7 @@ export default function App() {
                   <span className="text-lg font-bold tracking-tight text-slate-800">
                     TERA<span className="text-indigo-600">PO</span>
                   </span>
-                  {/* バージョン表示ツールチップ */}
+                  {/* バージョン表示ツールチップ（黒背景のみ） */}
                   <div className="absolute left-0 top-full mt-1.5 hidden group-hover/teranago-logo:flex items-center gap-1.5 px-2 py-0.5 bg-slate-900/95 text-white text-[10px] font-medium rounded-md shadow-xl border border-slate-700/60 backdrop-blur-xs whitespace-nowrap z-50 pointer-events-none transition-all duration-150 animate-in fade-in">
                     <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 animate-pulse"></span>
                     <span className="font-semibold text-emerald-300">{APP_VERSION.display}</span>
@@ -4396,39 +4445,15 @@ export default function App() {
               }}
               className="bg-white flex flex-col gap-6"
             />
-          </div>
-        </div>
-      )}
-
-      {Object.keys(fetchErrors).length > 0 && (
-        <div className="bg-rose-50 border-b border-rose-200 py-3 px-4 text-rose-800 text-sm">
-          <div className="w-full px-4 sm:px-6 lg:px-8 flex items-start justify-between gap-4">
-            <div className="flex items-start gap-2.5">
-              <AlertCircle className="w-5 h-5 text-rose-600 shrink-0 mt-0.5" />
-              <div>
-                <span className="font-semibold text-rose-900">データ同期エラー ({Object.keys(fetchErrors).length}件):</span>
-                <p className="text-xs text-rose-700 mt-0.5">
-                  データの取得に失敗しました。APIサーバーまたはデータベースの接続状態を確認してください。
-                </p>
-                <ul className="list-disc list-inside mt-1.5 text-xs text-rose-700 space-y-0.5">
-                  {Object.entries(fetchErrors).map(([key, msg]) => (
-                    <li key={key}><span className="font-medium text-rose-800">{key}:</span> {msg}</li>
-                  ))}
-                </ul>
-              </div>
+            <div className="mt-auto pt-3 border-t border-slate-100 flex items-center justify-between text-[10px] text-slate-400">
+              <span className="font-semibold">TERAPO</span>
+              <span className="font-mono tabular-nums">{APP_VERSION.display}</span>
             </div>
-            <button 
-              onClick={() => { setFetchErrors({}); refetchAll(); }}
-              className="px-3 py-1.5 bg-rose-600 hover:bg-rose-700 text-white rounded-md text-xs font-medium transition shrink-0 flex items-center gap-1.5 shadow-sm"
-            >
-              <RefreshCw className="w-3.5 h-3.5" />
-              再試行
-            </button>
           </div>
         </div>
       )}
 
-      <main className={`w-full ${activeTab === 'chat' ? 'p-0 sm:px-6 lg:px-8 sm:py-6 flex-1 min-h-0' : activeTab === 'calendar' ? 'px-2 py-2 sm:px-6 lg:px-8 sm:py-6' : 'px-4 sm:px-6 lg:px-8 py-6'} flex flex-col lg:flex-row gap-6 transition-all duration-300`}>
+      <main className={`w-full flex-1 ${activeTab === 'chat' ? 'p-0 sm:px-6 lg:px-8 sm:py-6 min-h-0' : activeTab === 'calendar' ? 'px-2 py-2 sm:px-6 lg:px-8 sm:py-6' : 'px-4 sm:px-6 lg:px-8 py-6'} flex flex-col lg:flex-row gap-6 transition-all duration-300`}>
         
         {/* Left Sidebar Column / Restore Button */}
         {!isSidebarCollapsed ? (
@@ -4833,6 +4858,18 @@ export default function App() {
           )}
         </Suspense>
       </main>
+
+      {/* フッター（スマホ含む全端末で小さくバージョン確認可能） */}
+      <footer
+        className={`${
+          activeTab === 'chat' ? 'hidden sm:flex' : 'flex'
+        } w-full px-4 sm:px-6 lg:px-8 py-2.5 mt-auto border-t border-slate-200/70 text-[11px] text-slate-400 items-center justify-between gap-2 shrink-0`}
+      >
+        <span className="font-medium text-slate-400">TERAPO</span>
+        <span className="font-mono text-[10px] text-slate-400 tabular-nums whitespace-nowrap">
+          {APP_VERSION.display}
+        </span>
+      </footer>
 
       <ConfirmModal
         {...confirmModal}

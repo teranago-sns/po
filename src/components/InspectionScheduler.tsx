@@ -58,12 +58,18 @@ import {
 } from 'lucide-react';
 import { User, CalendarEvent, OfficeMaster, DivisionMaster } from '../types';
 import { ConfirmModal, ConfirmModalState } from './ConfirmModal';
+import { MemberSelector } from './MemberSelector';
 import { triggerOpenUserModal } from '../utils/userModal';
 import {
   resolveOffice,
+  resolveOfficeName,
   isSameOffice,
+  doesUserMatchOffice,
+  resolveDivisionName,
+  doesUserMatchDivision,
   isUserInMaintenanceDivision,
 } from '../utils/masterResolver';
+import { sortUsersByDivision } from '../utils/userSort';
 import {
   InspectionItem,
   InspectionMetaA,
@@ -365,8 +371,9 @@ export function InspectionScheduler({
     timeSlotType: 'custom',
   });
 
-  // メンバー登録時の部署フィルター（デフォルト：保守メンバーのみ）
-  const [onlyMaintenanceMembers, setOnlyMaintenanceMembers] = useState<boolean>(true);
+  // メンバー登録時の拠点・部署フィルター（一括担当者指定の拠点・部署選択と連動 / デフォルト: 所属拠点 × 保守）
+  const [memberOfficeFilter, setMemberOfficeFilter] = useState<string | null>(null);
+  const [memberDivisionFilter, setMemberDivisionFilter] = useState<string | null>(null);
 
   // メンバー登録画面での表示フィルター ('all' | 'placed' | 'registered')
   const [memberStepFilter, setMemberStepFilter] = useState<'all' | 'placed' | 'registered'>('all');
@@ -875,14 +882,46 @@ export function InspectionScheduler({
   };
 
   // ==========================================
-  // 保守メンバーのフィルタリング（事業部マスターID / コード主軸）
+  // メンバー登録画面で表示するユーザー一覧（一括担当者指定の拠点・部署選択と連動 / 初期値: 所属拠点 × 保守）
   // ==========================================
-  const maintenanceUsers = allUsers.filter((u) => isUserInMaintenanceDivision(u, divisions));
+  const defaultMemberOfficeKey = useMemo(
+    () => resolvedUserOfficeMaster?.id || currentUser.officeId || userOffice || 'all',
+    [resolvedUserOfficeMaster, currentUser.officeId, userOffice]
+  );
 
-  // メンバー登録画面で表示するユーザー一覧
-  const selectableUsers = onlyMaintenanceMembers && maintenanceUsers.length > 0
-    ? maintenanceUsers
-    : allUsers;
+  const selectableUsers = useMemo(() => {
+    const effectiveOffice = memberOfficeFilter ?? defaultMemberOfficeKey;
+    const effectiveDivision = memberDivisionFilter;
+
+    const list = allUsers.filter((u) => {
+      if (effectiveOffice && effectiveOffice !== 'all') {
+        if (!doesUserMatchOffice(u, effectiveOffice, offices)) return false;
+      }
+      if (effectiveDivision === null) {
+        if (!isUserInMaintenanceDivision(u, divisions)) return false;
+      } else if (effectiveDivision !== 'all') {
+        if (!doesUserMatchDivision(u, effectiveDivision, divisions)) return false;
+      }
+      return true;
+    });
+
+    return sortUsersByDivision(list, divisions);
+  }, [allUsers, offices, divisions, memberOfficeFilter, memberDivisionFilter, defaultMemberOfficeKey]);
+
+  const activeMemberFilterLabel = useMemo(() => {
+    const effectiveOffice = memberOfficeFilter ?? defaultMemberOfficeKey;
+    const officeLabel =
+      !effectiveOffice || effectiveOffice === 'all'
+        ? '全拠点'
+        : resolveOfficeName(effectiveOffice, offices) || effectiveOffice;
+    const divisionLabel =
+      memberDivisionFilter === null
+        ? '保守'
+        : memberDivisionFilter === 'all'
+        ? '全部署'
+        : resolveDivisionName(memberDivisionFilter, divisions) || memberDivisionFilter;
+    return `${officeLabel} / ${divisionLabel}`;
+  }, [memberOfficeFilter, memberDivisionFilter, defaultMemberOfficeKey, offices, divisions]);
 
   // ==========================================
   // カレンダーの日付リスト生成 (対象年月の1日〜末日)
@@ -4248,9 +4287,9 @@ export function InspectionScheduler({
                   <Users className="w-5 h-5 text-indigo-600" />
                   3. メンバー登録・確定＆再配置画面
                 </h2>
-                <span className="px-2.5 py-0.5 bg-emerald-50 text-emerald-700 border border-emerald-200 rounded-full text-xs font-bold flex items-center gap-1">
+                <span className="px-2.5 py-0.5 bg-emerald-50 text-emerald-700 border border-emerald-200 rounded-full text-xs font-bold flex items-center gap-1 whitespace-nowrap">
                   <UserCheck className="w-3.5 h-3.5" />
-                  部署「保守」メンバー割当
+                  {activeMemberFilterLabel} メンバー割当
                 </span>
               </div>
               <p className="text-xs text-slate-500 mt-1">
@@ -4337,80 +4376,33 @@ export function InspectionScheduler({
                 </button>
               </div>
 
-              <div className="flex items-center gap-2">
-                <span className="text-[11px] font-bold text-slate-500">部署:</span>
-                <button
-                  type="button"
-                  onClick={() => setOnlyMaintenanceMembers(true)}
-                  className={`px-2.5 py-1 rounded-lg border text-xs font-bold cursor-pointer transition-all ${
-                    onlyMaintenanceMembers
-                      ? 'bg-indigo-600 text-white border-indigo-600 shadow-2xs'
-                      : 'bg-white text-slate-600 border-slate-200 hover:bg-slate-100'
-                  }`}
-                >
-                  ✓ 保守のみ
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setOnlyMaintenanceMembers(false)}
-                  className={`px-2.5 py-1 rounded-lg border text-xs font-bold cursor-pointer transition-all ${
-                    !onlyMaintenanceMembers
-                      ? 'bg-indigo-600 text-white border-indigo-600 shadow-2xs'
-                      : 'bg-white text-slate-600 border-slate-200 hover:bg-slate-100'
-                  }`}
-                >
-                  全部署
-                </button>
-              </div>
             </div>
 
-            {/* 一括担当者設定ツールバー */}
-            <div className="bg-indigo-50/50 border border-indigo-100 rounded-xl p-3 flex flex-col md:flex-row md:items-center justify-between gap-3 text-xs">
-              <div className="flex items-center gap-2 shrink-0">
-                <Users className="w-4 h-4 text-indigo-600" />
-                <span className="font-bold text-indigo-900">
-                  一括担当者指定 (選択中現場に適用):
-                </span>
-              </div>
-
-              <div className="flex items-center gap-1.5 flex-wrap">
-                {selectableUsers.map((u) => {
-                  const isSelected = batchUserIds.includes(u.id);
-                  return (
-                    <button
-                      key={u.id}
-                      type="button"
-                      onClick={() => {
-                        setBatchUserIds((prev) =>
-                          prev.includes(u.id) ? prev.filter((id) => id !== u.id) : [...prev, u.id]
-                        );
-                      }}
-                      className={`flex items-center gap-1.5 px-2.5 py-1 rounded-lg border text-xs font-bold transition-all cursor-pointer ${
-                        isSelected
-                          ? 'bg-indigo-600 text-white border-indigo-600 shadow-2xs'
-                          : 'bg-white text-slate-700 border-slate-200 hover:bg-slate-50'
-                      }`}
-                    >
-                      <img
-                        src={getAvatarUrl(u.avatarUrl)}
-                        alt={u.name}
-                        className="w-4 h-4 rounded-full"
-                      />
-                      <span>{u.name}</span>
-                    </button>
-                  );
-                })}
-
+            {/* 一括担当者設定ツールバー（拠点・部門初期設定方式：デフォルト＝所属拠点×保守 / テーブル内メンバー一覧にも連動） */}
+            <MemberSelector
+              allUsers={allUsers}
+              selectedUserIds={batchUserIds}
+              onChangeSelectedUserIds={setBatchUserIds}
+              offices={offices}
+              divisions={divisions}
+              label="一括担当者指定 (選択中現場に適用)"
+              defaultExpanded={true}
+              defaultOfficeFilter={memberOfficeFilter ?? defaultMemberOfficeKey}
+              defaultDivisionFilter={memberDivisionFilter ?? '保守'}
+              onOfficeFilterChange={setMemberOfficeFilter}
+              onDivisionFilterChange={setMemberDivisionFilter}
+              className="bg-indigo-50/40 border-indigo-200/80"
+              headerAction={
                 <button
                   type="button"
                   onClick={handleApplyBatchUsers}
                   disabled={batchUserIds.length === 0}
-                  className="px-3 py-1 bg-indigo-600 hover:bg-indigo-700 text-white rounded-lg text-xs font-bold transition-all shadow-2xs cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed ml-2"
+                  className="px-3 py-1.5 bg-indigo-600 hover:bg-indigo-700 text-white rounded-lg text-xs font-bold transition-all shadow-2xs cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed whitespace-nowrap"
                 >
                   表示中の全予定に適用
                 </button>
-              </div>
-            </div>
+              }
+            />
           </div>
 
           {/* 点検予定ごとのメンバー個別指定 ＆ 日時直接再配置テーブル */}
@@ -4473,7 +4465,7 @@ export function InspectionScheduler({
                       <th className="py-2.5 px-3 whitespace-nowrap">作業No</th>
                       <th className="py-2.5 px-3 whitespace-nowrap">現場名 (台数・作業名)</th>
                       <th className="py-2.5 px-3 whitespace-nowrap">地区 / 客先規則</th>
-                      <th className="py-2.5 px-3 whitespace-nowrap">カレンダー参加メンバー (保守)</th>
+                      <th className="py-2.5 px-3 whitespace-nowrap">カレンダー参加メンバー ({activeMemberFilterLabel})</th>
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-slate-100 text-slate-800 bg-white">
@@ -4628,29 +4620,35 @@ export function InspectionScheduler({
                           {/* カレンダー参加メンバー (保守) */}
                           <td className="py-3 px-3 align-top min-w-0">
                             <div className="flex items-center gap-1.5 flex-wrap">
-                              {selectableUsers.map((u) => {
-                                const isAssigned = (item.assignedUsers || []).some((au) => au.id === u.id);
-                                return (
-                                  <button
-                                    key={u.id}
-                                    type="button"
-                                    disabled={isReportLocked}
-                                    onClick={() => handleToggleUserAssignment(item.id, u.id)}
-                                    className={`flex items-center gap-1 px-2 py-0.5 rounded-lg border text-[11px] font-semibold transition-colors cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed ${
-                                      isAssigned
-                                        ? 'bg-emerald-600 text-white border-emerald-600 shadow-2xs'
-                                        : 'bg-white text-slate-600 border-slate-200 hover:bg-slate-100'
-                                    }`}
-                                  >
-                                    <img
-                                      src={getAvatarUrl(u.avatarUrl)}
-                                      alt={u.name}
-                                      className="w-3.5 h-3.5 rounded-full"
-                                    />
-                                    <span>{u.name}</span>
-                                  </button>
+                              {(() => {
+                                const assignedExtras = (item.assignedUsers || []).filter(
+                                  (au) => !selectableUsers.some((su) => su.id === au.id)
                                 );
-                              })}
+                                const rowUsers = [...selectableUsers, ...assignedExtras];
+                                return rowUsers.map((u) => {
+                                  const isAssigned = (item.assignedUsers || []).some((au) => au.id === u.id);
+                                  return (
+                                    <button
+                                      key={u.id}
+                                      type="button"
+                                      disabled={isReportLocked}
+                                      onClick={() => handleToggleUserAssignment(item.id, u.id)}
+                                      className={`flex items-center gap-1 px-2 py-0.5 rounded-lg border text-[11px] font-semibold transition-colors cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed ${
+                                        isAssigned
+                                          ? 'bg-emerald-600 text-white border-emerald-600 shadow-2xs'
+                                          : 'bg-white text-slate-600 border-slate-200 hover:bg-slate-100'
+                                      }`}
+                                    >
+                                      <img
+                                        src={getAvatarUrl(u.avatarUrl)}
+                                        alt={u.name}
+                                        className="w-3.5 h-3.5 rounded-full"
+                                      />
+                                      <span>{u.name}</span>
+                                    </button>
+                                  );
+                                });
+                              })()}
                             </div>
                           </td>
                         </tr>
@@ -5225,27 +5223,33 @@ export function InspectionScheduler({
                                             </button>
                                           </div>
                                           <div className="max-h-48 overflow-y-auto space-y-1 pr-1">
-                                            {selectableUsers.map((u) => {
-                                              const isAssigned = (item.assignedUsers || []).some((au) => au.id === u.id);
-                                              return (
-                                                <button
-                                                  key={u.id}
-                                                  type="button"
-                                                  onClick={() => handleToggleUserAssignment(item.id, u.id)}
-                                                  className={`w-full flex items-center justify-between px-2 py-1.5 rounded-lg border text-xs font-medium transition-all cursor-pointer ${
-                                                    isAssigned
-                                                      ? 'bg-emerald-50 text-emerald-900 border-emerald-300 font-bold'
-                                                      : 'bg-white text-slate-700 border-slate-200 hover:bg-slate-50'
-                                                  }`}
-                                                >
-                                                  <div className="flex items-center gap-1.5">
-                                                    <img src={getAvatarUrl(u.avatarUrl)} alt={u.name} className="w-4 h-4 rounded-full" />
-                                                    <span>{u.name}</span>
-                                                  </div>
-                                                  {isAssigned && <Check className="w-3.5 h-3.5 text-emerald-600" />}
-                                                </button>
+                                            {(() => {
+                                              const assignedExtras = (item.assignedUsers || []).filter(
+                                                (au) => !selectableUsers.some((su) => su.id === au.id)
                                               );
-                                            })}
+                                              const popoverUsers = [...selectableUsers, ...assignedExtras];
+                                              return popoverUsers.map((u) => {
+                                                const isAssigned = (item.assignedUsers || []).some((au) => au.id === u.id);
+                                                return (
+                                                  <button
+                                                    key={u.id}
+                                                    type="button"
+                                                    onClick={() => handleToggleUserAssignment(item.id, u.id)}
+                                                    className={`w-full flex items-center justify-between px-2 py-1.5 rounded-lg border text-xs font-medium transition-all cursor-pointer ${
+                                                      isAssigned
+                                                        ? 'bg-emerald-50 text-emerald-900 border-emerald-300 font-bold'
+                                                        : 'bg-white text-slate-700 border-slate-200 hover:bg-slate-50'
+                                                    }`}
+                                                  >
+                                                    <div className="flex items-center gap-1.5">
+                                                      <img src={getAvatarUrl(u.avatarUrl)} alt={u.name} className="w-4 h-4 rounded-full" />
+                                                      <span>{u.name}</span>
+                                                    </div>
+                                                    {isAssigned && <Check className="w-3.5 h-3.5 text-emerald-600" />}
+                                                  </button>
+                                                );
+                                              });
+                                            })()}
                                           </div>
                                           <div className="pt-1 border-t border-slate-100 text-right">
                                             <button
