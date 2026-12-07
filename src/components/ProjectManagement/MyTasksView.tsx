@@ -74,10 +74,13 @@ export const MyTasksView: React.FC<MyTasksViewProps> = ({
 
   const activeTasks = useMemo(() => {
     return [...myRelevantCards.filter(c => !c.isCompleted)].sort((a, b) => {
+      const pa = PRIORITY_RANK[a.priority] ?? 3;
+      const pb = PRIORITY_RANK[b.priority] ?? 3;
+      if (pa !== pb) return pa - pb;
       if (a.dueDate && b.dueDate && a.dueDate !== b.dueDate) return a.dueDate.localeCompare(b.dueDate);
       if (a.dueDate && !b.dueDate) return -1;
       if (!a.dueDate && b.dueDate) return 1;
-      return (PRIORITY_RANK[a.priority] ?? 3) - (PRIORITY_RANK[b.priority] ?? 3);
+      return (a.sortOrder || 0) - (b.sortOrder || 0);
     });
   }, [myRelevantCards]);
 

@@ -399,6 +399,12 @@ export const ProjectManagement: React.FC<ProjectManagementProps> = ({
       })
       .sort((a, b) => {
         if (a.isPinned !== b.isPinned) return a.isPinned ? -1 : 1;
+        if (a.cardType !== 'memo' && b.cardType !== 'memo') {
+          const priorityRank: Record<string, number> = { high: 0, medium: 1, low: 2, none: 3 };
+          const pa = priorityRank[a.priority] ?? 3;
+          const pb = priorityRank[b.priority] ?? 3;
+          if (pa !== pb) return pa - pb;
+        }
         return (a.sortOrder || 0) - (b.sortOrder || 0);
       });
   }, [cards, activeBoard, cardSearch]);

@@ -107,6 +107,11 @@ export const ProjectListView: React.FC<ProjectListViewProps> = ({
       const ao = columnMap.get(a.columnId)?.sortOrder ?? 999;
       const bo = columnMap.get(b.columnId)?.sortOrder ?? 999;
       if (ao !== bo) return ao - bo;
+      if (a.cardType !== 'memo' && b.cardType !== 'memo') {
+        const pa = PRIORITY_RANK[a.priority] ?? 3;
+        const pb = PRIORITY_RANK[b.priority] ?? 3;
+        if (pa !== pb) return pa - pb;
+      }
       return (a.sortOrder || 0) - (b.sortOrder || 0);
     });
     return copy;

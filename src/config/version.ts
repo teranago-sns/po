@@ -4,10 +4,10 @@
  * その日の何番目のバージョンかを示すデイリー番号 (#1, #2, ...) を更新してください。
  */
 export const APP_VERSION = {
-  version: '2026.12.07.3',
+  version: '2026.12.07.5',
   date: '2026-12-07',
-  releaseNumber: 3,
+  releaseNumber: 5,
   timeZone: 'Asia/Tokyo (JST)',
-  display: 'v2026.12.07 #3 (JST)',
-  description: '引用返信メッセージのチャット一覧・通知センター・Web Push・全体検索・マイページ表示を「↩ 返信本文」形式へ統一整形'
+  display: 'v2026.12.07 #5 (JST)',
+  description: 'マイページのスケジュール一覧内で期限超過タスクを最上部・本日〜7日以内のタスク期日を予定と同軸の日付順で挟み込み表示するよう改修'
 } as const;

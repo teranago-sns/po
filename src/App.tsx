@@ -2,7 +2,7 @@ import React, { useState, useEffect, useRef, useMemo, useCallback, lazy, Suspens
 import { API_BASE_URL, getAuthToken, setAuthToken, clearAuthToken } from './config/api';
 import { APP_VERSION } from './config/version';
 import { getAvatarUrl, sanitizeAvatarUrlForSave } from './utils/avatar';
-import { ensureJstIsoString } from './utils/dateUtils';
+import { ensureJstIsoString, getLocalDateStr } from './utils/dateUtils';
 import { Header } from './components/Header';
 import { Sidebar, AppTab } from './components/Sidebar';
 import { Timeline } from './components/Timeline';
@@ -61,7 +61,9 @@ import {
   markChatRoomAsRead,
   getRespondedSafetyEventIds,
   getUnreadNotifications,
-  ProjectMySummary
+  markProjectCardAsRead,
+  ProjectMySummary,
+  ProjectNotificationCard
 } from './utils/notifications';
 import { triggerPushNotification } from './utils/pushNotifications';
 import { dispatchNotificationEmail } from './utils/emailNotificationDispatcher';
@@ -1643,6 +1645,44 @@ export default function App() {
 
     projectSummaryInFlightRef.current = runFetch;
     return runFetch;
+  };
+
+  // カレンダー等の外部ビューからプロジェクトタスクを直接完了チェックするハンドラー
+  const handleToggleProjectTaskComplete = async (task: ProjectNotificationCard) => {
+    if (!userState?.id) return;
+    const prevSnapshot = projectSummary;
+    const todayStr = getLocalDateStr(new Date());
+    const taskDueDate = task.dueDate ? String(task.dueDate).slice(0, 10) : '';
+    const isOverdue = Boolean(taskDueDate && taskDueDate < todayStr);
+    const soonDate = new Date(`${todayStr}T00:00:00+09:00`);
+    soonDate.setDate(soonDate.getDate() + 3);
+    const soonStr = getLocalDateStr(soonDate);
+    const isDueSoon = Boolean(taskDueDate && taskDueDate >= todayStr && taskDueDate <= soonStr);
+
+    setProjectSummary((prev) => ({
+      myPendingCount: Math.max(0, prev.myPendingCount - 1),
+      overdueCount: isOverdue ? Math.max(0, prev.overdueCount - 1) : prev.overdueCount,
+      dueSoonCount: isDueSoon ? Math.max(0, prev.dueSoonCount - 1) : prev.dueSoonCount,
+      tasks: prev.tasks.filter((t) => String(t.id) !== String(task.id)),
+    }));
+
+    try {
+      const res = await fetch(`${API_BASE_URL}/projects/cards/${encodeURIComponent(task.id)}`, {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          isCompleted: true,
+          completedBy: userState.id,
+          updatedBy: userState.id,
+          syncColumn: true,
+        }),
+      });
+      if (!res.ok) throw new Error('完了更新失敗');
+      markProjectCardAsRead(userState.id, String(task.id));
+      window.dispatchEvent(new Event('projects_updated'));
+    } catch {
+      setProjectSummary(prevSnapshot);
+    }
   };
 
   // 表示中のタブが個人設定・管理者設定で非表示に切り替えられた場合はマイページへ自動復帰
@@ -4553,6 +4593,15 @@ export default function App() {
                 setInitialSchedulePollId(pollId || null);
                 setShowSchedulePollModal(true);
               }}
+              projectTasks={projectTasks}
+              onToggleProjectTaskComplete={handleToggleProjectTaskComplete}
+              onNavigateToProjectTask={(projectId, taskId) =>
+                handleNavigateToContent({
+                  tab: 'projects',
+                  projectId,
+                  taskId,
+                })
+              }
               onUpdateUser={handleUpdateUser}
             />
           )}

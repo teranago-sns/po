@@ -1004,110 +1004,293 @@ export function MyPage({
                 </div>
               )}
 
+              {/* 時系列統合スケジュール（期限超過タスク → 本日〜7日以内のタスク期日＆参加予定を日付順に挟み込み表示） */}
               {(() => {
+                const nextWeekDate = new Date(`${todayStr}T00:00:00+09:00`);
+                nextWeekDate.setDate(nextWeekDate.getDate() + 7);
+                const nextWeekStr = getLocalDateStr(nextWeekDate);
+                const priorityRank: Record<string, number> = { high: 0, medium: 1, low: 2, none: 3 };
+
+                const allRelevantDueTasks = (myProjectSummary.tasks || []).filter((task) => {
+                  if (task.isCompleted || task.cardType === 'memo' || !task.dueDate) return false;
+                  const dueKey = String(task.dueDate).slice(0, 10);
+                  return /^\d{4}-\d{2}-\d{2}$/.test(dueKey) && dueKey <= nextWeekStr;
+                });
+
+                const overdueTasks = allRelevantDueTasks
+                  .filter((task) => String(task.dueDate).slice(0, 10) < todayStr)
+                  .sort((a, b) => {
+                    const pa = priorityRank[a.priority || 'none'] ?? 3;
+                    const pb = priorityRank[b.priority || 'none'] ?? 3;
+                    if (pa !== pb) return pa - pb;
+                    return String(a.dueDate || '').localeCompare(String(b.dueDate || ''));
+                  });
+
+                type TimelineScheduleItem =
+                  | {
+                      kind: 'task';
+                      key: string;
+                      dateKey: string;
+                      priorityOrder: number;
+                      sortTime: number;
+                      task: MyProjectSummaryTask;
+                    }
+                  | {
+                      kind: 'event';
+                      key: string;
+                      dateKey: string;
+                      priorityOrder: number;
+                      sortTime: number;
+                      event: CalendarEvent;
+                    };
+
+                const upcomingTaskItems: TimelineScheduleItem[] = allRelevantDueTasks
+                  .filter((task) => String(task.dueDate).slice(0, 10) >= todayStr)
+                  .map((task) => ({
+                    kind: 'task' as const,
+                    key: `task_${task.id}`,
+                    dateKey: String(task.dueDate).slice(0, 10),
+                    priorityOrder: priorityRank[task.priority || 'none'] ?? 3,
+                    sortTime: 0,
+                    task,
+                  }));
+
+                const eventItems: TimelineScheduleItem[] = myEvents.map((evt) => ({
+                  kind: 'event' as const,
+                  key: `evt_${evt.id}`,
+                  dateKey: getLocalDateStr(evt.start),
+                  priorityOrder: 99,
+                  sortTime: new Date(evt.start).getTime(),
+                  event: evt,
+                }));
+
+                const upcomingMergedItems = [...upcomingTaskItems, ...eventItems].sort((a, b) => {
+                  if (a.dateKey !== b.dateKey) return a.dateKey.localeCompare(b.dateKey);
+                  if (a.kind !== b.kind) return a.kind === 'task' ? -1 : 1;
+                  if (a.kind === 'task' && b.kind === 'task') {
+                    if (a.priorityOrder !== b.priorityOrder) return a.priorityOrder - b.priorityOrder;
+                    return (a.task.title || '').localeCompare(b.task.title || '', 'ja');
+                  }
+                  return a.sortTime - b.sortTime;
+                });
+
                 const eventLimit = sectionCounts.events;
-                const displayedEvents = eventLimit > 0 ? myEvents.slice(0, eventLimit) : myEvents;
+                const displayedUpcomingItems =
+                  eventLimit > 0 ? upcomingMergedItems.slice(0, eventLimit) : upcomingMergedItems;
+                const remainingUpcomingCount = upcomingMergedItems.length - displayedUpcomingItems.length;
 
-                return displayedEvents.length > 0 ? (
-                  <>
-                    {displayedEvents.map((evt) => {
-                      const isUnread = isReadSynced && isEventUnread(evt, user, readEventIds);
-                      const eventDate = new Date(evt.start);
+                const renderScheduleTaskCard = (task: MyProjectSummaryTask) => {
+                  const dueKey = String(task.dueDate).slice(0, 10);
+                  const isOverdue = dueKey < todayStr;
+                  const isTodayDue = dueKey === todayStr;
+                  const dueParts = getJstDateParts(`${dueKey}T00:00:00+09:00`);
 
-                      return (
+                  return (
+                    <div
+                      key={`task_${task.id}`}
+                      onClick={() => {
+                        if (onNavigateToContent) {
+                          onNavigateToContent({
+                            tab: 'projects',
+                            projectId: task.projectId,
+                            taskId: task.id,
+                          });
+                        } else {
+                          onChangeTab('projects');
+                        }
+                      }}
+                      className={`p-3.5 rounded-xl border transition-all cursor-pointer flex items-start gap-3 relative group ${
+                        isOverdue
+                          ? 'bg-rose-50/45 border-rose-200 hover:border-rose-300 shadow-2xs'
+                          : isTodayDue
+                          ? 'bg-amber-50/40 border-amber-200 hover:border-amber-300 shadow-2xs'
+                          : 'bg-emerald-50/25 border-emerald-200/80 hover:border-emerald-300 hover:bg-emerald-50/45'
+                      }`}
+                    >
+                      <div
+                        className={`p-2.5 rounded-xl text-center min-w-[56px] shrink-0 border ${
+                          isOverdue
+                            ? 'bg-rose-100/80 text-rose-800 border-rose-200'
+                            : isTodayDue
+                            ? 'bg-amber-100/80 text-amber-900 border-amber-200'
+                            : 'bg-emerald-100/70 text-emerald-900 border-emerald-200'
+                        }`}
+                      >
                         <div
-                          key={evt.id}
-                          onClick={() => {
-                            if (onNavigateToContent) {
-                              onNavigateToContent({ tab: 'calendar', eventId: evt.id });
-                            } else {
-                              setSelectedEvent(evt);
-                            }
-                            markEventAsRead(evt.id);
-                          }}
-                          className={`p-3.5 rounded-xl border transition-all cursor-pointer flex items-start gap-3 relative ${
-                            isUnread
-                              ? 'bg-amber-50/40 border-amber-300 hover:border-amber-400 shadow-xs'
-                              : 'bg-white border-slate-200 hover:border-indigo-300 hover:bg-slate-50/50'
+                          className={`text-[10px] font-extrabold leading-tight ${
+                            isOverdue
+                              ? 'text-rose-600'
+                              : isTodayDue
+                              ? 'text-amber-700'
+                              : 'text-emerald-700'
                           }`}
                         >
-                          {isUnread && (
-                            <span className="absolute top-3 right-3 px-2 py-0.5 bg-rose-500 text-white text-[9px] font-black rounded-full shadow-2xs">
-                              NEW 未確認
+                          {isOverdue ? '超過' : dueParts.weekdayShort}
+                        </div>
+                        <div
+                          className={`font-black leading-tight tabular-nums ${
+                            isOverdue ? 'text-xs mt-0.5' : 'text-base'
+                          }`}
+                        >
+                          {isOverdue ? `${dueParts.month}/${dueParts.day}` : dueParts.day}
+                        </div>
+                      </div>
+
+                      <div className="flex-1 min-w-0">
+                        <div className="flex items-center gap-1.5 flex-wrap mb-1">
+                          <span
+                            className={`px-2 py-0.5 text-[10px] font-bold rounded inline-flex items-center gap-1 ${
+                              isOverdue
+                                ? 'bg-rose-600 text-white'
+                                : isTodayDue
+                                ? 'bg-amber-500 text-white'
+                                : 'bg-emerald-100 text-emerald-800'
+                            }`}
+                          >
+                            <CheckSquare className="w-2.5 h-2.5" />
+                            {isOverdue ? '期限超過タスク' : isTodayDue ? '本日期限タスク' : 'タスク期日'}
+                          </span>
+                          {task.priority && task.priority !== 'none' && (
+                            <span
+                              className={`text-[10px] font-bold whitespace-nowrap ${
+                                task.priority === 'high'
+                                  ? 'text-rose-600'
+                                  : task.priority === 'medium'
+                                  ? 'text-amber-700'
+                                  : 'text-sky-600'
+                              }`}
+                            >
+                              優先:{task.priority === 'high' ? '高' : task.priority === 'medium' ? '中' : '低'}
                             </span>
                           )}
-
-                          {(() => {
-                            const evtParts = getJstDateParts(evt.start);
-                            return (
-                              <div className="bg-slate-100 text-slate-800 p-2.5 rounded-xl text-center min-w-[56px] shrink-0 border border-slate-200">
-                                <div className="text-[10px] font-extrabold text-indigo-600 uppercase">
-                                  {evtParts.weekdayShort}
-                                </div>
-                                <div className="text-base font-black leading-tight">
-                                  {evtParts.day}
-                                </div>
-                              </div>
-                            );
-                          })()}
-
-                          <div className="flex-1 min-w-0 pr-12">
-                            <div className="flex items-center gap-2 mb-1">
-                              <span className={`px-2 py-0.5 text-[10px] font-bold rounded ${
-                                evt.type === 'personal' ? 'bg-emerald-100 text-emerald-700' :
-                                evt.type === 'construction' ? 'bg-amber-100 text-amber-700' :
-                                evt.type === 'inspection' ? 'bg-indigo-100 text-indigo-700' :
-                                evt.type === 'replacement' ? 'bg-cyan-100 text-cyan-700' :
-                                evt.type === 'repair' ? 'bg-rose-100 text-rose-700' :
-                                evt.type === 'visitor' ? 'bg-orange-100 text-orange-700' :
-                                evt.type === 'business_trip' ? 'bg-sky-100 text-sky-700' :
-                                (evt.type === 'meeting' || (evt as any).source === 'schedule_poll' || (evt as any).pollId) ? 'bg-violet-100 text-violet-700' :
-                                'bg-slate-100 text-slate-700'
-                              }`}>
-                                {
-                                  evt.type === 'personal' ? '個人' :
-                                  evt.type === 'construction' ? '工事' :
-                                  evt.type === 'inspection' ? '点検' :
-                                  evt.type === 'replacement' ? '取替' :
-                                  evt.type === 'repair' ? '修理' :
-                                  evt.type === 'visitor' ? '来客' :
-                                  evt.type === 'business_trip' ? '出張' :
-                                  (evt.type === 'meeting' || (evt as any).source === 'schedule_poll' || (evt as any).pollId) ? '会議' : '予定'
-                                }
-                              </span>
-                              <span className="text-xs font-mono text-slate-500">
-                                {formatTimeJST(evt.start)}
-                              </span>
-                            </div>
-
-                            <h3 className="text-sm font-bold text-slate-900 truncate">{evt.title}</h3>
-
-                            {evt.location && (
-                              <p className="text-xs text-slate-500 flex items-center gap-1 mt-1 truncate">
-                                <MapPin className="w-3 h-3 text-slate-400 shrink-0" />
-                                {evt.location}
-                              </p>
-                            )}
-                          </div>
+                          {task.projectTitle && (
+                            <span className="text-[11px] text-slate-500 truncate max-w-[160px]">
+                              {task.projectTitle}
+                            </span>
+                          )}
                         </div>
-                      );
-                    })}
 
-                    {myEvents.length > displayedEvents.length && (
+                        <h3 className="text-sm font-bold text-slate-900 group-hover:text-emerald-700 truncate">
+                          {task.title}
+                        </h3>
+                      </div>
+
+                      <button
+                        type="button"
+                        onClick={(e) => handleToggleProjectTaskComplete(task, e)}
+                        title="完了にする"
+                        className="mt-1 p-1 text-slate-300 hover:text-emerald-600 hover:bg-emerald-50 rounded-full transition-colors shrink-0 cursor-pointer"
+                      >
+                        <Circle className="w-4 h-4" />
+                      </button>
+                    </div>
+                  );
+                };
+
+                const renderScheduleEventCard = (evt: CalendarEvent) => {
+                  const isUnread = isReadSynced && isEventUnread(evt, user, readEventIds);
+                  const evtParts = getJstDateParts(evt.start);
+
+                  return (
+                    <div
+                      key={`evt_${evt.id}`}
+                      onClick={() => {
+                        if (onNavigateToContent) {
+                          onNavigateToContent({ tab: 'calendar', eventId: evt.id });
+                        } else {
+                          setSelectedEvent(evt);
+                        }
+                        markEventAsRead(evt.id);
+                      }}
+                      className={`p-3.5 rounded-xl border transition-all cursor-pointer flex items-start gap-3 relative ${
+                        isUnread
+                          ? 'bg-amber-50/40 border-amber-300 hover:border-amber-400 shadow-xs'
+                          : 'bg-white border-slate-200 hover:border-indigo-300 hover:bg-slate-50/50'
+                      }`}
+                    >
+                      {isUnread && (
+                        <span className="absolute top-3 right-3 px-2 py-0.5 bg-rose-500 text-white text-[9px] font-black rounded-full shadow-2xs">
+                          NEW 未確認
+                        </span>
+                      )}
+
+                      <div className="bg-slate-100 text-slate-800 p-2.5 rounded-xl text-center min-w-[56px] shrink-0 border border-slate-200">
+                        <div className="text-[10px] font-extrabold text-indigo-600 uppercase">
+                          {evtParts.weekdayShort}
+                        </div>
+                        <div className="text-base font-black leading-tight">
+                          {evtParts.day}
+                        </div>
+                      </div>
+
+                      <div className="flex-1 min-w-0 pr-12">
+                        <div className="flex items-center gap-2 mb-1">
+                          <span className={`px-2 py-0.5 text-[10px] font-bold rounded ${
+                            evt.type === 'personal' ? 'bg-emerald-100 text-emerald-700' :
+                            evt.type === 'construction' ? 'bg-amber-100 text-amber-700' :
+                            evt.type === 'inspection' ? 'bg-indigo-100 text-indigo-700' :
+                            evt.type === 'replacement' ? 'bg-cyan-100 text-cyan-700' :
+                            evt.type === 'repair' ? 'bg-rose-100 text-rose-700' :
+                            evt.type === 'visitor' ? 'bg-orange-100 text-orange-700' :
+                            evt.type === 'business_trip' ? 'bg-sky-100 text-sky-700' :
+                            (evt.type === 'meeting' || (evt as any).source === 'schedule_poll' || (evt as any).pollId) ? 'bg-violet-100 text-violet-700' :
+                            'bg-slate-100 text-slate-700'
+                          }`}>
+                            {
+                              evt.type === 'personal' ? '個人' :
+                              evt.type === 'construction' ? '工事' :
+                              evt.type === 'inspection' ? '点検' :
+                              evt.type === 'replacement' ? '取替' :
+                              evt.type === 'repair' ? '修理' :
+                              evt.type === 'visitor' ? '来客' :
+                              evt.type === 'business_trip' ? '出張' :
+                              (evt.type === 'meeting' || (evt as any).source === 'schedule_poll' || (evt as any).pollId) ? '会議' : '予定'
+                            }
+                          </span>
+                          <span className="text-xs font-mono text-slate-500">
+                            {formatTimeJST(evt.start)}
+                          </span>
+                        </div>
+
+                        <h3 className="text-sm font-bold text-slate-900 truncate">{evt.title}</h3>
+
+                        {evt.location && (
+                          <p className="text-xs text-slate-500 flex items-center gap-1 mt-1 truncate">
+                            <MapPin className="w-3 h-3 text-slate-400 shrink-0" />
+                            {evt.location}
+                          </p>
+                        )}
+                      </div>
+                    </div>
+                  );
+                };
+
+                const hasAnyItems = overdueTasks.length > 0 || displayedUpcomingItems.length > 0;
+
+                return hasAnyItems ? (
+                  <>
+                    {overdueTasks.map((task) => renderScheduleTaskCard(task))}
+                    {displayedUpcomingItems.map((item) =>
+                      item.kind === 'task'
+                        ? renderScheduleTaskCard(item.task)
+                        : renderScheduleEventCard(item.event)
+                    )}
+
+                    {remainingUpcomingCount > 0 && (
                       <div className="text-center pt-2">
                         <button
                           type="button"
                           onClick={() => onChangeTab('calendar')}
                           className="text-xs text-amber-600 hover:text-amber-700 font-bold hover:underline cursor-pointer"
                         >
-                          他 {myEvents.length - displayedEvents.length} 件の予定をカレンダーで確認 →
+                          他 {remainingUpcomingCount} 件をカレンダーで確認 →
                         </button>
                       </div>
                     )}
                   </>
                 ) : (
                   <div className="p-8 text-center text-slate-400 text-xs">
-                    本日以降1週間の参加予定はありません
+                    本日以降1週間の参加予定・期日タスクはありません
                   </div>
                 );
               })()}
@@ -1540,7 +1723,19 @@ export function MyPage({
                 </div>
               ) : (() => {
                 const projLimit = sectionCounts.projects || 5;
-                const displayedTasks = myProjectSummary.tasks.slice(0, projLimit);
+                const priorityRank: Record<string, number> = { high: 0, medium: 1, low: 2, none: 3 };
+                const sortedProjectTasks = [...myProjectSummary.tasks].sort((a, b) => {
+                  const pa = priorityRank[a.priority || 'none'] ?? 3;
+                  const pb = priorityRank[b.priority || 'none'] ?? 3;
+                  if (pa !== pb) return pa - pb;
+                  if (a.dueDate && b.dueDate && a.dueDate !== b.dueDate) {
+                    return String(a.dueDate).localeCompare(String(b.dueDate));
+                  }
+                  if (a.dueDate && !b.dueDate) return -1;
+                  if (!a.dueDate && b.dueDate) return 1;
+                  return 0;
+                });
+                const displayedTasks = sortedProjectTasks.slice(0, projLimit);
 
                 return displayedTasks.length > 0 ? (
                   <>

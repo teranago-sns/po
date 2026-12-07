@@ -3,7 +3,7 @@ import { CalendarEvent, EventType, User, OfficeMaster, DivisionMaster, Memo, Req
 import { Site } from '../types/site';
 import { API_BASE_URL } from '../config/api';
 import { getAvatarUrl, handleAvatarError } from '../utils/avatar';
-import { ChevronLeft, ChevronRight, List as ListIcon, Calendar as CalendarIcon, Plus, MapPin, Video, AlignLeft, RefreshCw, Clock, Link as LinkIcon, Loader2, Building2, Users, User as UserIcon, Paperclip, MessageSquare, Phone, X, Monitor, Maximize2, Minimize2, FileSpreadsheet, Share2, Check, Star, Trash2, Pin, BookmarkCheck, CalendarDays, SlidersHorizontal, Filter, ChevronDown, Navigation, HardHat, Settings } from 'lucide-react';
+import { ChevronLeft, ChevronRight, List as ListIcon, Calendar as CalendarIcon, Plus, MapPin, Video, AlignLeft, RefreshCw, Clock, Link as LinkIcon, Loader2, Building2, Users, User as UserIcon, Paperclip, MessageSquare, Phone, X, Monitor, Maximize2, Minimize2, FileSpreadsheet, Share2, Check, Star, Trash2, Pin, BookmarkCheck, CalendarDays, SlidersHorizontal, Filter, ChevronDown, Navigation, HardHat, Settings, CheckSquare, Circle, ExternalLink, Flag } from 'lucide-react';
 import { EventModal } from './EventModal';
 import { GlobalEventDetailModal } from './GlobalEventDetailModal';
 import { CalendarSettingsModal } from './CalendarSettingsModal';
@@ -28,6 +28,7 @@ import { TeamLocationMap } from './TeamLocationMap';
 import { isEventVisibleToUser } from '../utils/eventVisibility';
 import { triggerOpenUserModal } from '../utils/userModal';
 import { SchedulePoll } from '../types/schedulePoll';
+import { ProjectNotificationCard } from '../utils/notifications';
 import {
   doesUserMatchOffice,
   doesUserMatchDivision,
@@ -69,6 +70,9 @@ interface CalendarProps {
   onOpenSchedulePollModal?: (pollId?: string) => void;
   pendingPollCount?: number;
   openSchedulePolls?: SchedulePoll[];
+  projectTasks?: ProjectNotificationCard[];
+  onToggleProjectTaskComplete?: (task: ProjectNotificationCard) => Promise<void> | void;
+  onNavigateToProjectTask?: (projectId: string, taskId: string) => void;
   onUpdateUser?: (updatedUser: User) => void;
 }
 
@@ -173,6 +177,9 @@ export function Calendar({
   onOpenSchedulePollModal,
   pendingPollCount = 0,
   openSchedulePolls = [],
+  projectTasks = [],
+  onToggleProjectTaskComplete,
+  onNavigateToProjectTask,
   onUpdateUser,
 }: CalendarProps) {
   // 親から渡された sites または内部でフェッチした sites を管理
@@ -788,6 +795,118 @@ export function Calendar({
     const found = (allUsers || []).find(u => String(u.id) === String(selectedPersonalUserId));
     return found || currentUser;
   }, [selectedPersonalUserId, allUsers, currentUser]);
+
+  // プロジェクトタスク期日バッジ（案1）の表示制御・日付別マップ・ポップアップ状態
+  const [showProjectDueBadges, setShowProjectDueBadges] = useState<boolean>(() => {
+    try {
+      const saved = localStorage.getItem('teranago_cal_show_project_due_badges');
+      return saved === null ? true : saved === 'true';
+    } catch {
+      return true;
+    }
+  });
+  const [dueTaskModalDate, setDueTaskModalDate] = useState<string | null>(null);
+
+  const handleToggleShowProjectDueBadges = useCallback(() => {
+    setShowProjectDueBadges(prev => {
+      const next = !prev;
+      try {
+        localStorage.setItem('teranago_cal_show_project_due_badges', String(next));
+      } catch {
+        // ignore storage error
+      }
+      return next;
+    });
+  }, []);
+
+  useEffect(() => {
+    if (!dueTaskModalDate) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setDueTaskModalDate(null);
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [dueTaskModalDate]);
+
+  const todayJstStr = getLocalDateStr(new Date());
+
+  const projectDueTasksByDate = useMemo(() => {
+    const priorityRank: Record<string, number> = { high: 0, medium: 1, low: 2, none: 3 };
+    const map = new Map<string, ProjectNotificationCard[]>();
+    (projectTasks || []).forEach(task => {
+      if (task.isCompleted || task.cardType === 'memo' || !task.dueDate) return;
+      const dateKey = String(task.dueDate).slice(0, 10);
+      if (!/^\d{4}-\d{2}-\d{2}$/.test(dateKey)) return;
+      const list = map.get(dateKey) || [];
+      list.push(task);
+      map.set(dateKey, list);
+    });
+    map.forEach((list, key) => {
+      list.sort((a, b) => {
+        const pa = priorityRank[a.priority || 'none'] ?? 3;
+        const pb = priorityRank[b.priority || 'none'] ?? 3;
+        if (pa !== pb) return pa - pb;
+        return (a.title || '').localeCompare(b.title || '', 'ja');
+      });
+      map.set(key, list);
+    });
+    return map;
+  }, [projectTasks]);
+
+  const totalDueProjectTaskCount = useMemo(() => {
+    let count = 0;
+    projectDueTasksByDate.forEach(list => {
+      count += list.length;
+    });
+    return count;
+  }, [projectDueTasksByDate]);
+
+  const shouldShowDueBadgesForCurrentView = useMemo(() => {
+    if (!showProjectDueBadges || totalDueProjectTaskCount === 0) return false;
+    if (calendarMode === 'personal') {
+      if (!activePersonalUser || !currentUser) return true;
+      return String(activePersonalUser.id) === String(currentUser.id);
+    }
+    return false;
+  }, [showProjectDueBadges, totalDueProjectTaskCount, calendarMode, activePersonalUser, currentUser]);
+
+  const renderProjectDueBadge = useCallback(
+    (dateStr: string | null | undefined, compact = true) => {
+      if (!dateStr || !shouldShowDueBadgesForCurrentView) return null;
+      const dueList = projectDueTasksByDate.get(dateStr);
+      if (!dueList || dueList.length === 0) return null;
+
+      const isOverdue = dateStr < todayJstStr;
+      const isTodayDue = dateStr === todayJstStr;
+      const hasHighPriority = dueList.some(t => t.priority === 'high');
+
+      const toneClass =
+        isOverdue || hasHighPriority
+          ? 'bg-rose-50 text-rose-700 border-rose-200 hover:bg-rose-100'
+          : isTodayDue
+          ? 'bg-amber-50 text-amber-800 border-amber-200 hover:bg-amber-100'
+          : 'bg-emerald-50 text-emerald-700 border-emerald-200 hover:bg-emerald-100';
+
+      return (
+        <button
+          type="button"
+          onMouseDown={(e) => e.stopPropagation()}
+          onClick={(e) => {
+            e.stopPropagation();
+            setDueTaskModalDate(dateStr);
+          }}
+          className={`inline-flex items-center gap-0.5 rounded-full border font-bold transition-colors cursor-pointer shrink-0 tabular-nums whitespace-nowrap ${
+            compact ? 'px-1.5 py-0 text-[9px] leading-4' : 'px-2 py-0.5 text-[11px]'
+          } ${toneClass}`}
+          title={`期日タスク ${dueList.length}件（クリックで確認・完了チェック）`}
+        >
+          <CheckSquare className={compact ? 'w-2.5 h-2.5 shrink-0' : 'w-3 h-3 shrink-0'} />
+          <span>{compact ? dueList.length : `期日タスク ${dueList.length}件`}</span>
+        </button>
+      );
+    },
+    [shouldShowDueBadgesForCurrentView, projectDueTasksByDate, todayJstStr]
+  );
 
   // 個人カレンダーでの選択候補メンバー一覧（選択中の所属拠点・部署またはマイグループに属するメンバー）
   const personalCandidateUsers = useMemo(() => {
@@ -3566,6 +3685,26 @@ export function Calendar({
               </button>
             )}
 
+            {/* タスク期日バッジ表示切替（個人カレンダーで期日付きタスクがある場合） */}
+            {calendarMode === 'personal' && totalDueProjectTaskCount > 0 && (
+              <button
+                type="button"
+                onClick={handleToggleShowProjectDueBadges}
+                className={`flex items-center gap-1 px-2 py-1.5 rounded-lg border text-xs font-bold transition-all shadow-2xs cursor-pointer whitespace-nowrap ${
+                  showProjectDueBadges
+                    ? 'bg-emerald-50 text-emerald-800 border-emerald-200 hover:bg-emerald-100'
+                    : 'bg-white text-slate-500 border-slate-200 hover:bg-slate-50'
+                }`}
+                title={showProjectDueBadges ? 'カレンダー上のタスク期日バッジを非表示にする' : 'カレンダー上にタスク期日バッジを表示する'}
+              >
+                <CheckSquare className={`w-3.5 h-3.5 ${showProjectDueBadges ? 'text-emerald-600' : 'text-slate-400'}`} />
+                <span className="hidden xl:inline">タスク期日</span>
+                <span className={`px-1 rounded text-[10px] tabular-nums ${showProjectDueBadges ? 'bg-emerald-600 text-white' : 'bg-slate-200 text-slate-600'}`}>
+                  {totalDueProjectTaskCount}
+                </span>
+              </button>
+            )}
+
             {/* 日程調整 */}
             {onOpenSchedulePollModal && (
               <button
@@ -4125,6 +4264,24 @@ export function Calendar({
               </div>
             )}
 
+            {/* Mobile Task Due Badge Toggle */}
+            {calendarMode === 'personal' && totalDueProjectTaskCount > 0 && (
+              <button
+                type="button"
+                onClick={handleToggleShowProjectDueBadges}
+                className={`px-2 py-1 rounded-lg border text-[10px] font-bold flex items-center gap-1 shrink-0 transition-colors ${
+                  showProjectDueBadges
+                    ? 'bg-emerald-50 text-emerald-800 border-emerald-200'
+                    : 'bg-white text-slate-500 border-slate-200'
+                }`}
+                title="タスク期日バッジの表示切替"
+              >
+                <CheckSquare className="w-3 h-3" />
+                <span>期日</span>
+                <span className="tabular-nums">{totalDueProjectTaskCount}</span>
+              </button>
+            )}
+
             {/* Active Type Filter Chip */}
             {selectedTypeFilter !== 'all' && (
               <button
@@ -4265,14 +4422,17 @@ export function Calendar({
                         >
                           {day && (
                             <div className="h-full flex flex-col">
-                              <div className="flex items-center justify-between mb-1 px-1 sm:px-1.5">
-                                <div className={`text-[11px] sm:text-xs font-semibold w-5 h-5 sm:w-6 sm:h-6 flex items-center justify-center rounded-full ${isToday ? 'bg-indigo-600 text-white shadow-sm' : 'text-slate-700'}`}>
-                                  {day}
+                              <div className="flex items-center justify-between gap-1 mb-1 px-1 sm:px-1.5">
+                                <div className="flex items-center gap-1 min-w-0">
+                                  <div className={`text-[11px] sm:text-xs font-semibold w-5 h-5 sm:w-6 sm:h-6 flex items-center justify-center rounded-full shrink-0 ${isToday ? 'bg-indigo-600 text-white shadow-sm' : 'text-slate-700'}`}>
+                                    {day}
+                                  </div>
+                                  {renderProjectDueBadge(cellDateStr, true)}
                                 </div>
                                 <button
                                   type="button"
                                   onClick={(e) => { e.stopPropagation(); openAddModalWithDate(cellDateStr!, undefined, cellDateStr!, false); }}
-                                  className="opacity-0 group-hover:opacity-100 p-0.5 text-indigo-600 hover:bg-indigo-100 rounded transition-all"
+                                  className="opacity-0 group-hover:opacity-100 p-0.5 text-indigo-600 hover:bg-indigo-100 rounded transition-all shrink-0"
                                   title="この日に予定を追加"
                                 >
                                   <Plus className="w-3 h-3 sm:w-3.5 sm:h-3.5" />
@@ -4351,9 +4511,9 @@ export function Calendar({
                               >
                                 {day}
                               </div>
-                              {/* Event indicator dots */}
-                              {cellEvents.length > 0 && (
-                                <div className="flex items-center justify-center gap-0.5 mt-1 max-w-full px-0.5">
+                              {/* Event indicator dots & task due badge */}
+                              {(cellEvents.length > 0 || (shouldShowDueBadgesForCurrentView && cellDateStr && (projectDueTasksByDate.get(cellDateStr)?.length || 0) > 0)) && (
+                                <div className="flex items-center justify-center gap-0.5 mt-1 max-w-full px-0.5 flex-wrap">
                                   {cellEvents.slice(0, 3).map((ev, dotIdx) => (
                                     <span
                                       key={dotIdx}
@@ -4363,6 +4523,21 @@ export function Calendar({
                                   {cellEvents.length > 3 && (
                                     <span className="text-[8px] font-bold text-slate-400 leading-none">+</span>
                                   )}
+                                  {shouldShowDueBadgesForCurrentView && cellDateStr && (() => {
+                                    const mDue = projectDueTasksByDate.get(cellDateStr) || [];
+                                    if (mDue.length === 0) return null;
+                                    const isUrgent = cellDateStr < todayJstStr || mDue.some(t => t.priority === 'high');
+                                    return (
+                                      <span
+                                        className={`px-1 rounded text-[8px] font-black leading-3 text-white ${
+                                          isUrgent ? 'bg-rose-500' : 'bg-emerald-600'
+                                        }`}
+                                        title={`期日タスク ${mDue.length}件`}
+                                      >
+                                        ✓{mDue.length}
+                                      </span>
+                                    );
+                                  })()}
                                 </div>
                               )}
                             </>
@@ -4407,6 +4582,59 @@ export function Calendar({
                               <span>追加</span>
                             </button>
                           </div>
+
+                          {/* Selected Day Due Tasks (Mobile) */}
+                          {shouldShowDueBadgesForCurrentView && (() => {
+                            const dayDueTasks = projectDueTasksByDate.get(selectedMobileDate) || [];
+                            if (dayDueTasks.length === 0) return null;
+                            const isSelectedOverdue = selectedMobileDate < todayJstStr;
+                            return (
+                              <div className="p-2.5 rounded-lg bg-emerald-50/60 border border-emerald-200/80 space-y-1.5">
+                                <div className="flex items-center justify-between text-[11px] font-bold text-emerald-900">
+                                  <span className="flex items-center gap-1">
+                                    <CheckSquare className="w-3.5 h-3.5 text-emerald-600" />
+                                    この日が期日のタスク（{dayDueTasks.length}件）
+                                  </span>
+                                  {isSelectedOverdue && (
+                                    <span className="px-1.5 py-0.5 rounded bg-rose-600 text-white text-[9px] font-bold">期限超過</span>
+                                  )}
+                                </div>
+                                {dayDueTasks.map(task => (
+                                  <div
+                                    key={task.id}
+                                    onClick={() => onNavigateToProjectTask && onNavigateToProjectTask(task.projectId, task.id)}
+                                    className="flex items-center gap-2 p-2 rounded-md bg-white border border-slate-200 cursor-pointer active:bg-slate-50"
+                                  >
+                                    {onToggleProjectTaskComplete && (
+                                      <button
+                                        type="button"
+                                        onClick={(e) => {
+                                          e.stopPropagation();
+                                          onToggleProjectTaskComplete(task);
+                                        }}
+                                        className="text-slate-400 hover:text-emerald-600 shrink-0 cursor-pointer"
+                                        title="完了にする"
+                                      >
+                                        <Circle className="w-4 h-4" />
+                                      </button>
+                                    )}
+                                    <div className="flex-1 min-w-0">
+                                      <div className="text-xs font-bold text-slate-900 truncate">{task.title}</div>
+                                      <div className="flex items-center gap-1.5 text-[10px] text-slate-500 mt-0.5">
+                                        {task.projectTitle && <span className="truncate">{task.projectTitle}</span>}
+                                        {task.priority && task.priority !== 'none' && (
+                                          <span className={`font-bold shrink-0 ${task.priority === 'high' ? 'text-rose-600' : task.priority === 'medium' ? 'text-amber-600' : 'text-sky-600'}`}>
+                                            優先:{task.priority === 'high' ? '高' : task.priority === 'medium' ? '中' : '低'}
+                                          </span>
+                                        )}
+                                      </div>
+                                    </div>
+                                    <ExternalLink className="w-3.5 h-3.5 text-slate-400 shrink-0" />
+                                  </div>
+                                ))}
+                              </div>
+                            );
+                          })()}
 
                           {/* Event Cards List */}
                           {selectedEvents.length === 0 ? (
@@ -4535,8 +4763,11 @@ export function Calendar({
                             <div className={`text-[10px] sm:text-xs font-semibold ${isShrunk ? 'text-slate-400' : d.getDay() === 0 ? 'text-red-500' : d.getDay() === 6 ? 'text-blue-500' : 'text-slate-500'}`}>
                               {dayName}
                             </div>
-                            <div className={`text-xs sm:text-sm font-bold mt-0.5 inline-flex items-center justify-center w-5 h-5 sm:w-7 sm:h-7 rounded-full ${isToday ? 'bg-indigo-600 text-white font-bold' : isShrunk ? 'text-slate-400' : 'text-slate-800'}`}>
-                              {d.getDate()}
+                            <div className="flex items-center justify-center gap-1 mt-0.5 flex-wrap">
+                              <div className={`text-xs sm:text-sm font-bold inline-flex items-center justify-center w-5 h-5 sm:w-7 sm:h-7 rounded-full ${isToday ? 'bg-indigo-600 text-white font-bold' : isShrunk ? 'text-slate-400' : 'text-slate-800'}`}>
+                                {d.getDate()}
+                              </div>
+                              {renderProjectDueBadge(dateStr, true)}
                             </div>
                           </div>
                         );
@@ -4855,16 +5086,22 @@ export function Calendar({
                       <p className="text-[11px] sm:text-xs text-slate-500 truncate hidden sm:block">予定のクリックで詳細確認・編集を行えます</p>
                     </div>
                   </div>
-                  <button
-                    onClick={() => {
-                      const dStr = `${year}-${String(month + 1).padStart(2, '0')}-${String(currentDate.getDate()).padStart(2, '0')}`;
-                      openAddModalWithDate(dStr);
-                    }}
-                    className="flex items-center gap-1 px-3 py-1.5 sm:px-3.5 sm:py-2 bg-indigo-50 text-indigo-700 hover:bg-indigo-100 font-semibold text-xs rounded-lg transition-colors shrink-0"
-                  >
-                    <Plus className="w-4 h-4"/>
-                    <span>この日に追加</span>
-                  </button>
+                  <div className="flex items-center gap-2 shrink-0">
+                    {renderProjectDueBadge(
+                      `${year}-${String(month + 1).padStart(2, '0')}-${String(currentDate.getDate()).padStart(2, '0')}`,
+                      false
+                    )}
+                    <button
+                      onClick={() => {
+                        const dStr = `${year}-${String(month + 1).padStart(2, '0')}-${String(currentDate.getDate()).padStart(2, '0')}`;
+                        openAddModalWithDate(dStr);
+                      }}
+                      className="flex items-center gap-1 px-3 py-1.5 sm:px-3.5 sm:py-2 bg-indigo-50 text-indigo-700 hover:bg-indigo-100 font-semibold text-xs rounded-lg transition-colors shrink-0"
+                    >
+                      <Plus className="w-4 h-4"/>
+                      <span>この日に追加</span>
+                    </button>
+                  </div>
                 </div>
 
                 {/* All-Day & Multi-Day Events */}
@@ -5759,6 +5996,143 @@ export function Calendar({
           setIsSettingsModalOpen(true);
         }}
       />
+
+      {/* プロジェクトタスク期日一覧ポップアップ（カレンダー日付バッジクリック時） */}
+      {dueTaskModalDate && (() => {
+        const tasksForDate = projectDueTasksByDate.get(dueTaskModalDate) || [];
+        const modalParts = getJstDateParts(`${dueTaskModalDate}T00:00:00+09:00`);
+        const isModalOverdue = dueTaskModalDate < todayJstStr;
+        const isModalToday = dueTaskModalDate === todayJstStr;
+
+        return (
+          <div
+            className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/40 backdrop-blur-[1px] p-4"
+            onClick={() => setDueTaskModalDate(null)}
+          >
+            <div
+              className="w-full max-w-md bg-white rounded-2xl shadow-2xl border border-slate-200 overflow-hidden animate-in fade-in zoom-in-95 duration-150"
+              onClick={(e) => e.stopPropagation()}
+            >
+              <div className="px-4 py-3 bg-slate-50 border-b border-slate-200 flex items-center justify-between gap-2">
+                <div className="flex items-center gap-2 min-w-0">
+                  <div className={`w-7 h-7 rounded-lg flex items-center justify-center shrink-0 ${
+                    isModalOverdue ? 'bg-rose-100 text-rose-600' : isModalToday ? 'bg-amber-100 text-amber-700' : 'bg-emerald-100 text-emerald-700'
+                  }`}>
+                    <CheckSquare className="w-4 h-4" />
+                  </div>
+                  <div className="min-w-0">
+                    <div className="flex items-center gap-1.5 flex-wrap">
+                      <h3 className="text-sm font-bold text-slate-900">
+                        {modalParts.month}月{modalParts.day}日 ({modalParts.weekdayShort}) の期日タスク
+                      </h3>
+                      {isModalOverdue && (
+                        <span className="px-1.5 py-0.5 rounded bg-rose-600 text-white text-[10px] font-bold">期限超過</span>
+                      )}
+                      {isModalToday && (
+                        <span className="px-1.5 py-0.5 rounded bg-amber-500 text-white text-[10px] font-bold">本日期限</span>
+                      )}
+                    </div>
+                    <p className="text-[11px] text-slate-500">
+                      未完了 {tasksForDate.length}件（優先度順）
+                    </p>
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setDueTaskModalDate(null)}
+                  className="p-1.5 text-slate-400 hover:text-slate-600 hover:bg-slate-200/70 rounded-lg transition-colors cursor-pointer"
+                  aria-label="閉じる"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+
+              <div className="max-h-[60vh] overflow-y-auto divide-y divide-slate-100">
+                {tasksForDate.length === 0 ? (
+                  <div className="p-8 text-center text-xs text-slate-500">
+                    この日の期日タスクはすべて完了しました
+                  </div>
+                ) : (
+                  tasksForDate.map((task) => {
+                    const checkTotal = typeof task.checklistTotal === 'number' ? task.checklistTotal : (task.checklist || []).length;
+                    const checkDone = typeof task.checklistDone === 'number' ? task.checklistDone : (task.checklist || []).filter(c => c.done).length;
+                    return (
+                      <div
+                        key={task.id}
+                        onClick={() => {
+                          setDueTaskModalDate(null);
+                          if (onNavigateToProjectTask) {
+                            onNavigateToProjectTask(task.projectId, task.id);
+                          }
+                        }}
+                        className="px-4 py-3 hover:bg-slate-50 transition-colors cursor-pointer flex items-start gap-2.5 group"
+                      >
+                        {onToggleProjectTaskComplete && (
+                          <button
+                            type="button"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              onToggleProjectTaskComplete(task);
+                            }}
+                            title="完了にする"
+                            className="mt-0.5 text-slate-300 hover:text-emerald-600 transition-colors shrink-0 cursor-pointer"
+                          >
+                            <Circle className="w-4 h-4" />
+                          </button>
+                        )}
+                        <div className="flex-1 min-w-0">
+                          <div className="flex items-center gap-1.5 flex-wrap mb-1">
+                            {task.projectTitle && (
+                              <span className="px-1.5 py-0.5 rounded bg-slate-100 text-slate-600 text-[10px] font-bold truncate max-w-[180px]">
+                                {task.projectTitle}
+                              </span>
+                            )}
+                            {task.priority && task.priority !== 'none' && (
+                              <span
+                                className={`inline-flex items-center gap-0.5 text-[10px] font-bold ${
+                                  task.priority === 'high'
+                                    ? 'text-rose-600'
+                                    : task.priority === 'medium'
+                                    ? 'text-amber-600'
+                                    : 'text-sky-600'
+                                }`}
+                              >
+                                <Flag className="w-2.5 h-2.5" />
+                                優先: {task.priority === 'high' ? '高' : task.priority === 'medium' ? '中' : '低'}
+                              </span>
+                            )}
+                          </div>
+                          <div className="text-xs sm:text-sm font-bold text-slate-900 group-hover:text-emerald-700 break-words">
+                            {task.title}
+                          </div>
+                          {checkTotal > 0 && (
+                            <div className="mt-1 flex items-center gap-1 text-[10px] text-slate-400 tabular-nums">
+                              <CheckSquare className="w-3 h-3" />
+                              <span>チェックリスト {checkDone}/{checkTotal}</span>
+                            </div>
+                          )}
+                        </div>
+                        <ExternalLink className="w-3.5 h-3.5 text-slate-300 group-hover:text-emerald-600 mt-1 shrink-0 transition-colors" />
+                      </div>
+                    );
+                  })
+                )}
+              </div>
+
+              <div className="px-4 py-2.5 bg-slate-50 border-t border-slate-200 flex items-center justify-between text-[11px] text-slate-500">
+                <span>○をクリックで即時完了・項目クリックで詳細へ移動</span>
+                <button
+                  type="button"
+                  onClick={() => setDueTaskModalDate(null)}
+                  className="px-3 py-1 rounded-lg bg-white border border-slate-200 hover:bg-slate-100 text-slate-700 font-semibold cursor-pointer"
+                >
+                  閉じる
+                </button>
+              </div>
+            </div>
+          </div>
+        );
+      })()}
 
       {/* お気に入り操作トースト通知 */}
       {favoritesFeedback && (
