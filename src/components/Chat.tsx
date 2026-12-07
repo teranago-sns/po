@@ -64,7 +64,7 @@ import { QuickTaskFromSourceModal } from './ProjectManagement/QuickTaskFromSourc
 import { ChatQuizCard } from './chat/ChatQuizCard';
 import { ChatCommandHelpModal } from './chat/ChatCommandHelpModal';
 import { ChatCommandMessageCard, parseChatCommand } from './chat/ChatCommandMessageCard';
-import { parseMessageQuote, extractQuoteSnippet } from './chat/chatQuoteUtils';
+import { parseMessageQuote, extractQuoteSnippet, formatChatMessagePreview, stripQuoteMarkup } from './chat/chatQuoteUtils';
 import { ChatQuoteCard } from './chat/ChatQuoteCard';
 import { VoiceInputButton } from './common/VoiceInputButton';
 
@@ -2158,9 +2158,11 @@ export function Chat({
 
       if (otherParticipantIds.length > 0) {
         const roomName = getRoomName(targetRoom);
-        const previewContent = message.type === 'image' 
-          ? '📷 写真が送信されました' 
-          : (message.type === 'stamp' ? `[スタンプ] ${message.content}` : (message.content || ''));
+        const previewContent = formatChatMessagePreview(message, {
+          includeQuoteIndicator: true,
+          maxLength: 60,
+          emptyFallback: '新しいメッセージがあります',
+        });
 
         triggerPushNotification({
           targetUserIds: otherParticipantIds,
@@ -2168,7 +2170,7 @@ export function Chat({
           ...buildPushFromTemplate('chat_message_received', {
             actorName: currentUser.name,
             roomName,
-            previewContent: previewContent.slice(0, 60),
+            previewContent,
             roomId,
           }),
         });
@@ -2600,15 +2602,19 @@ export function Chat({
                       <p className="text-xs text-slate-500 truncate">
                         {lastMsg ? (
                           lastMsg.type === 'stamp' ? (
-                            <span className="text-emerald-600 font-semibold flex items-center gap-1">
+                            <span className="text-emerald-600 font-semibold flex items-center gap-1 truncate">
                               😊 [スタンプ] {lastMsg.stampText}
                             </span>
                           ) : lastMsg.type === 'image' ? (
-                            <span className="text-blue-600 font-semibold flex items-center gap-1">
-                              📷 [写真] {lastMsg.content !== '写真を送信しました' ? lastMsg.content : ''}
+                            <span className="text-blue-600 font-semibold flex items-center gap-1 truncate">
+                              {formatChatMessagePreview(lastMsg, { includeQuoteIndicator: true })}
+                            </span>
+                          ) : lastMsg.type === 'quiz' ? (
+                            <span className="text-indigo-600 font-semibold flex items-center gap-1 truncate">
+                              {formatChatMessagePreview(lastMsg, { includeQuoteIndicator: true })}
                             </span>
                           ) : (
-                            `${lastMsg.sender.id === currentUser.id ? '自分: ' : ''}${lastMsg.content}`
+                            `${lastMsg.sender.id === currentUser.id ? '自分: ' : ''}${formatChatMessagePreview(lastMsg, { includeQuoteIndicator: true })}`
                           )
                         ) : (
                           'メッセージはありません'
@@ -4043,9 +4049,7 @@ export function Chat({
           allUsers={users}
           sourceLabel="チャットからプロジェクトにタスク化"
           initialTitle={(() => {
-            const raw = (taskModalMsg.content || '')
-              .replace(/\[quote[^\]]*\][\s\S]*?\[\/quote\]/g, '')
-              .trim();
+            const raw = stripQuoteMarkup(taskModalMsg.content).bodyText;
             const firstLine = raw.split(/\r?\n/).find(l => l.trim()) || '';
             if (firstLine) {
               return firstLine.slice(0, 60);
@@ -4056,9 +4060,7 @@ export function Chat({
             return `${taskModalMsg.sender?.name || 'メンバー'}の発言より`;
           })()}
           initialDescription={(() => {
-            const cleaned = (taskModalMsg.content || '')
-              .replace(/\[quote[^\]]*\][\s\S]*?\[\/quote\]/g, '')
-              .trim();
+            const cleaned = stripQuoteMarkup(taskModalMsg.content).bodyText;
             const roomLabel = activeRoom?.name || 'チャットルーム';
             return [
               `【チャットルーム】${roomLabel}`,

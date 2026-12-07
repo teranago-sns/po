@@ -5,6 +5,7 @@ import { isEventVisibleToUser } from './eventVisibility';
 import { isUserCurrentApprover } from './workflowHelpers';
 import { doesUserMatchOffice, doesUserMatchDivision } from './masterResolver';
 import { isTopicTargetedToUser } from './boardHelpers';
+import { formatChatMessagePreview } from '../components/chat/chatQuoteUtils';
 
 export interface ProjectSummaryCommentPreview {
   id: string;
@@ -1169,11 +1170,15 @@ export function getAllNotifications({
 
     const unread = isChatUnread(room, user, readChatTimestamps);
     const lastMsg = room.messages[room.messages.length - 1];
+    const previewText = formatChatMessagePreview(lastMsg, {
+      includeQuoteIndicator: true,
+      emptyFallback: 'メッセージを送信しました',
+    });
     const item: NotificationItem = {
       id: `chat_${room.id}`,
       type: 'chat',
       title: `【チャット】${room.name || lastMsg.sender?.name || 'メッセージ'}`,
-      description: `${lastMsg.sender?.name || '送信者'}: ${lastMsg.content || ''}`,
+      description: `${lastMsg.sender?.name || '送信者'}: ${previewText}`,
       createdAt: lastMsg.createdAt || room.lastUpdated,
       tab: 'chat',
       originalData: room,

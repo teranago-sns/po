@@ -63,6 +63,186 @@ export function parseMessageQuote(content: string | undefined | null): ParsedMes
   return { quote: null, actualContent: content };
 }
 
+const ANY_QUOTE_BLOCK_REGEX = /\[quote[^\]]*\][\s\S]*?\[\/quote\]\s*/g;
+const ORPHAN_QUOTE_TAG_REGEX = /\[\/?quote[^\]]*\]/g;
+
+export interface StrippedQuoteResult {
+  hasQuote: boolean;
+  quoteSenderName?: string;
+  quoteText: string;
+  bodyText: string;
+}
+
+export interface ChatPreviewMessageLike {
+  content?: string | null;
+  type?: string;
+  stampText?: string;
+  stampId?: string;
+  quizId?: string;
+  quiz?: { question?: string } | null;
+  attachments?: Array<{ name?: string }> | null;
+  images?: unknown[] | null;
+  imageUrl?: string | null;
+}
+
+export interface FormatChatPreviewOptions {
+  /** 引用返信時に先頭へ「↩ 」を付与する（デフォルト: true） */
+  includeQuoteIndicator?: boolean;
+  /** 最大文字数（超過時は末尾に「…」を付与） */
+  maxLength?: number;
+  /** 本文が空のときのフォールバック文言 */
+  emptyFallback?: string;
+}
+
+function normalizeSingleLine(text: string): string {
+  return text.replace(/\r?\n+/g, ' ').replace(/\s{2,}/g, ' ').trim();
+}
+
+/**
+ * メッセージ本文から [quote ...]...[/quote] や Markdown引用 (> ...) を安全に分離・除去する
+ */
+export function stripQuoteMarkup(content: string | undefined | null): StrippedQuoteResult {
+  if (!content) {
+    return { hasQuote: false, quoteText: '', bodyText: '' };
+  }
+
+  const parsed = parseMessageQuote(content);
+  if (parsed.quote) {
+    const cleanedBody = (parsed.actualContent || '')
+      .replace(ANY_QUOTE_BLOCK_REGEX, '')
+      .replace(ORPHAN_QUOTE_TAG_REGEX, '')
+      .trim();
+    return {
+      hasQuote: true,
+      quoteSenderName: parsed.quote.senderName,
+      quoteText: parsed.quote.quoteText || '',
+      bodyText: cleanedBody,
+    };
+  }
+
+  // 先頭以外に含まれる引用ブロックや閉じ忘れタグへのフォールバック除去
+  if (content.includes('[quote') || content.includes('[/quote]')) {
+    const cleanedBody = content
+      .replace(ANY_QUOTE_BLOCK_REGEX, '')
+      .replace(ORPHAN_QUOTE_TAG_REGEX, '')
+      .trim();
+    return {
+      hasQuote: true,
+      quoteText: '',
+      bodyText: cleanedBody,
+    };
+  }
+
+  // 全行が "> " 引用のみのケース
+  if (content.startsWith('> ')) {
+    const lines = content.split(/\r?\n/);
+    if (lines.every((line) => line.startsWith('> ') || line.trim() === '')) {
+      const quoteText = lines
+        .map((line) => (line.startsWith('> ') ? line.slice(2) : line))
+        .join('\n')
+        .trim();
+      return {
+        hasQuote: true,
+        quoteText,
+        bodyText: '',
+      };
+    }
+  }
+
+  return {
+    hasQuote: false,
+    quoteText: '',
+    bodyText: content.trim(),
+  };
+}
+
+/**
+ * ルーム一覧・通知センター・Web Push・全体検索・マイページ共通の
+ * 1行プレビュー文言を生成する（案A: 引用返信時は「↩ 」＋返信本文）
+ */
+export function formatChatMessagePreview(
+  input: ChatPreviewMessageLike | string | undefined | null,
+  options?: FormatChatPreviewOptions
+): string {
+  if (!input) return '';
+
+  const includeQuoteIndicator = options?.includeQuoteIndicator ?? true;
+  const emptyFallback = options?.emptyFallback ?? 'メッセージを送信しました';
+  const maxLength = options?.maxLength;
+
+  const msg: ChatPreviewMessageLike =
+    typeof input === 'string' ? { content: input, type: 'text' } : input;
+
+  const { hasQuote, quoteSenderName, quoteText, bodyText } = stripQuoteMarkup(msg.content);
+  const replyPrefix = hasQuote && includeQuoteIndicator ? '↩ ' : '';
+  const cleanBody = normalizeSingleLine(bodyText);
+
+  let preview = '';
+
+  if (msg.type === 'quiz' || msg.quizId) {
+    const qText = normalizeSingleLine(msg.quiz?.question || cleanBody || 'クイズが送信されました');
+    preview = `${replyPrefix}📊 [クイズ] ${qText}`;
+  } else if (msg.type === 'stamp' || msg.stampId) {
+    const stampLabel = normalizeSingleLine(msg.stampText || cleanBody);
+    preview = stampLabel ? `${replyPrefix}😊 [スタンプ] ${stampLabel}` : `${replyPrefix}😊 [スタンプ]`;
+  } else if (
+    msg.type === 'image' ||
+    Boolean(msg.imageUrl) ||
+    (Array.isArray(msg.images) && msg.images.length > 0)
+  ) {
+    const caption = cleanBody && cleanBody !== '写真を送信しました' ? cleanBody : '';
+    preview = caption ? `${replyPrefix}📷 [写真] ${caption}` : `${replyPrefix}📷 写真を送信しました`;
+  } else if (cleanBody) {
+    preview = `${replyPrefix}${cleanBody}`;
+  } else if (Array.isArray(msg.attachments) && msg.attachments.length > 0) {
+    const fileName = normalizeSingleLine(msg.attachments[0]?.name || 'ファイルを送信しました');
+    preview = `${replyPrefix}📎 ${fileName}`;
+  } else if (hasQuote) {
+    if (quoteSenderName) {
+      preview = `${replyPrefix}${quoteSenderName}へ返信しました`;
+    } else if (quoteText) {
+      preview = `${replyPrefix}${normalizeSingleLine(quoteText)}`;
+    } else {
+      preview = `${replyPrefix}返信しました`;
+    }
+  } else {
+    preview = emptyFallback;
+  }
+
+  if (maxLength && preview.length > maxLength) {
+    return `${preview.slice(0, maxLength)}…`;
+  }
+
+  return preview;
+}
+
+/**
+ * 全体検索用：[quote id="..." name="..."] のタグ文字列を除外した純粋な検索対象テキストを返す
+ */
+export function getSearchableChatMessageText(
+  input: ChatPreviewMessageLike | string | undefined | null
+): string {
+  if (!input) return '';
+
+  const msg: ChatPreviewMessageLike =
+    typeof input === 'string' ? { content: input } : input;
+
+  const { quoteText, bodyText } = stripQuoteMarkup(msg.content);
+  const parts: string[] = [];
+
+  if (bodyText) parts.push(bodyText);
+  if (quoteText) parts.push(quoteText);
+  if (msg.stampText) parts.push(msg.stampText);
+  if (msg.quiz?.question) parts.push(msg.quiz.question);
+  if (Array.isArray(msg.attachments)) {
+    msg.attachments.forEach((a) => {
+      if (a?.name) parts.push(a.name);
+    });
+  }
+
+  return normalizeSingleLine(parts.join(' '));
+}
+
 /**
  * 元メッセージから引用用スニペット文字列を抽出・整形する
  */
@@ -80,7 +260,7 @@ export function extractQuoteSnippet(
   if (!content) return '';
 
   // 既に引用が含まれる場合は二重引用を防止
-  const clean = content.replace(QUOTE_TAG_REGEX, '$4').trim();
+  const clean = stripQuoteMarkup(content).bodyText;
   if (clean.length > 120) {
     return clean.slice(0, 120) + '…';
   }

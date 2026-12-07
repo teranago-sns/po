@@ -42,6 +42,7 @@ import {
 import { triggerOpenUserModal } from '../utils/userModal';
 import { isEventVisibleToUser } from '../utils/eventVisibility';
 import { APP_VERSION } from '../config/version';
+import { formatChatMessagePreview, getSearchableChatMessageText } from './chat/chatQuoteUtils';
 
 export interface GlobalSearchResultItem {
   id: string;
@@ -568,12 +569,15 @@ export function Header({
     chatRooms.forEach((room) => {
       const roomTitle = room.name || room.participants?.map((p) => p.name).join(', ') || 'チャット';
       const matchName = roomTitle.toLowerCase().includes(q);
-      const matchedMsgs = room.messages?.filter((msg) => msg.content?.toLowerCase().includes(q));
+      const matchedMsgs = room.messages?.filter((msg) =>
+        getSearchableChatMessageText(msg).toLowerCase().includes(q)
+      );
       const hasMsgMatch = matchedMsgs && matchedMsgs.length > 0;
 
       if (matchName || hasMsgMatch) {
-        const snippetText = hasMsgMatch
-          ? matchedMsgs[matchedMsgs.length - 1].content
+        const matchedLastMsg = hasMsgMatch ? matchedMsgs[matchedMsgs.length - 1] : null;
+        const snippetText = matchedLastMsg
+          ? formatChatMessagePreview(matchedLastMsg, { includeQuoteIndicator: true })
           : `参加者: ${room.participants?.map((p) => p.name).join(', ')}`;
         results.push({
           id: `chat-${room.id}`,
@@ -1232,7 +1236,6 @@ export function Header({
               <div className="absolute left-0 top-full mt-2 hidden group-hover/teranago-logo:flex items-center gap-1.5 px-2.5 py-1 bg-slate-900/95 text-white text-[11px] font-medium rounded-md shadow-xl border border-slate-700/60 backdrop-blur-xs whitespace-nowrap z-50 pointer-events-none transition-all duration-150 animate-in fade-in slide-in-from-top-1">
                 <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 animate-pulse"></span>
                 <span className="font-semibold text-emerald-300">{APP_VERSION.display}</span>
-                <span className="text-slate-400 text-[10px]">({APP_VERSION.date} 日本標準時 JST)</span>
               </div>
             </div>
           </div>

@@ -33,6 +33,7 @@ import {
 } from '../utils/notifications';
 import { resolveApproverForStepDetails, resolveApproversForStep } from '../utils/workflowHelpers';
 import { triggerOpenUserModal } from '../utils/userModal';
+import { formatChatMessagePreview, stripQuoteMarkup } from './chat/chatQuoteUtils';
 import { 
   User as UserIcon, 
   Calendar as CalendarIcon, 
@@ -1924,40 +1925,45 @@ export function MyPage({
                   const isMyMsg = String(msg.sender?.id || '') === String(user?.id || '');
                   const senderName = isMyMsg ? 'あなた' : (msg.sender?.name || 'メンバー');
 
+                  const { hasQuote, bodyText } = stripQuoteMarkup(msg.content);
+                  const replyPrefix = hasQuote ? '↩ ' : '';
+
                   if (msg.type === 'quiz' || msg.quizId) {
                     return {
                       prefix: `${senderName}:`,
-                      text: msg.quiz?.question || msg.content || 'クイズが送信されました',
+                      text: `${replyPrefix}${msg.quiz?.question || bodyText || 'クイズが送信されました'}`,
                       type: 'quiz',
                     };
                   }
                   if (msg.type === 'image' || msg.imageUrl || (msg.images && msg.images.length > 0)) {
+                    const caption = bodyText && bodyText !== '写真を送信しました' ? bodyText.replace(/\r?\n+/g, ' ').trim() : '';
                     return {
                       prefix: `${senderName}:`,
-                      text: '画像を送信しました',
+                      text: caption ? `${replyPrefix}${caption}` : `${replyPrefix}画像を送信しました`,
                       type: 'image',
                     };
                   }
                   if (msg.type === 'stamp' || msg.stampId) {
                     return {
                       prefix: `${senderName}:`,
-                      text: msg.stampText || 'スタンプを送信しました',
+                      text: `${replyPrefix}${msg.stampText || 'スタンプを送信しました'}`,
                       type: 'stamp',
                     };
                   }
-                  if (msg.attachments && msg.attachments.length > 0) {
+                  if (msg.attachments && msg.attachments.length > 0 && !bodyText) {
                     return {
                       prefix: `${senderName}:`,
-                      text: msg.attachments[0].name || 'ファイルを送信しました',
+                      text: `${replyPrefix}${msg.attachments[0].name || 'ファイルを送信しました'}`,
                       type: 'file',
                     };
                   }
 
-                  let text = msg.content || '';
-                  text = text.replace(/\[quote[^\]]*\][\s\S]*?\[\/quote\]/g, '').trim();
                   return {
                     prefix: `${senderName}:`,
-                    text: text || 'メッセージを送信しました',
+                    text: formatChatMessagePreview(msg, {
+                      includeQuoteIndicator: true,
+                      emptyFallback: 'メッセージを送信しました',
+                    }),
                     type: 'text',
                   };
                 };
