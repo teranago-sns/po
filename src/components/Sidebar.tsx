@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { Hash, Home, Bookmark, User, Calendar as CalendarIcon, FileText, MessageSquare, Phone, ClipboardList, Monitor, Shield, HardDrive, Users, ShieldAlert, Wrench, ChevronDown, ChevronRight, FileCheck2, FolderArchive, BookOpen, ExternalLink, CalendarDays, HardHat, Undo2, Camera, Boxes, FolderKanban, Award } from 'lucide-react';
+import { Hash, Home, Bookmark, User, Calendar as CalendarIcon, FileText, MessageSquare, Phone, ClipboardList, Monitor, Shield, HardDrive, Users, ShieldAlert, Wrench, ChevronDown, ChevronRight, FileCheck2, FolderArchive, BookOpen, ExternalLink, CalendarDays, HardHat, Undo2, Camera, Boxes, FolderKanban, Award, History } from 'lucide-react';
 import { Post, BoardTopic, User as UserType } from '../types';
 import { isToggleableMenuKey, isOptionalMenuVisible } from '../utils/menuVisibility';
 
@@ -34,6 +34,7 @@ interface SidebarProps {
   onToggleUtility?: (open: boolean) => void;
   onOpenSchedulePollModal?: () => void;
   pendingPollCount?: number;
+  onOpenChangelogModal?: () => void;
 }
 
 export const Sidebar = React.memo(function Sidebar({
@@ -53,6 +54,7 @@ export const Sidebar = React.memo(function Sidebar({
   onToggleUtility,
   onOpenSchedulePollModal,
   pendingPollCount = 0,
+  onOpenChangelogModal,
 }: SidebarProps) {
   const [internalUtilityOpen, setInternalUtilityOpen] = useState<boolean>(() => {
     const saved = localStorage.getItem('is_utility_open');
@@ -537,6 +539,21 @@ export const Sidebar = React.memo(function Sidebar({
                   </div>
                   <ExternalLink className="w-3 h-3 text-slate-400 group-hover:text-indigo-600 shrink-0 opacity-70 group-hover:opacity-100" />
                 </a>
+
+                {/* 改定履歴 */}
+                {onOpenChangelogModal && (
+                  <button
+                    type="button"
+                    onClick={onOpenChangelogModal}
+                    className="w-full flex items-center justify-between px-2.5 py-1.5 rounded-md text-xs font-medium whitespace-nowrap text-slate-600 hover:bg-indigo-50/60 hover:text-indigo-700 transition-colors group cursor-pointer"
+                    title="TERAPO の改定履歴を確認"
+                  >
+                    <div className="flex items-center gap-2.5 min-w-0">
+                      <History className="w-3.5 h-3.5 text-slate-500 group-hover:text-indigo-600 shrink-0" />
+                      <span className="truncate font-semibold">改定履歴</span>
+                    </div>
+                  </button>
+                )}
 
                 {impersonatorAdmin && onRevertToAdmin && (
                   <button

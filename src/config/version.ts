@@ -4,10 +4,10 @@
  * その日の何番目のバージョンかを示すデイリー番号 (#1, #2, ...) を更新してください。
  */
 export const APP_VERSION = {
-  version: '2026.12.07.5',
-  date: '2026-12-07',
-  releaseNumber: 5,
+  version: '2026.12.08.1',
+  date: '2026-12-08',
+  releaseNumber: 1,
   timeZone: 'Asia/Tokyo (JST)',
-  display: 'v2026.12.07 #5 (JST)',
-  description: 'マイページのスケジュール一覧内で期限超過タスクを最上部・本日〜7日以内のタスク期日を予定と同軸の日付順で挟み込み表示するよう改修'
+  display: 'v2026.12.08 #1 (JST)',
+  description: 'フロント完結の改定履歴（日時・機能の箇条書き）モーダルを追加し、フッターのバージョン表記およびサイドバー「操作マニュアル」付近から確認可能に'
 } as const;

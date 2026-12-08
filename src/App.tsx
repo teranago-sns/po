@@ -78,6 +78,7 @@ import { GlobalEventDetailModal } from './components/GlobalEventDetailModal';
 import { GlobalMemoDetailModal } from './components/GlobalMemoDetailModal';
 import { GlobalReportDetailModal } from './components/GlobalReportDetailModal';
 import { GlobalWorkflowDetailModal } from './components/GlobalWorkflowDetailModal';
+import { ChangelogModal } from './components/ChangelogModal';
 import { UserDirectory } from './components/UserDirectory';
 import { UserDetailModal } from './components/UserDetailModal';
 import { filterStepsForApplicant, resolveApproverForStep, resolveApproversForStep, isUserCurrentApprover, getSupervisorAtLevel, findBestMatchingApprovalFlow } from './utils/workflowHelpers';
@@ -223,6 +224,7 @@ export default function App() {
   const [isRetryingSync, setIsRetryingSync] = useState<boolean>(false);
   const [confirmModal, setConfirmModal] = useState<ConfirmModalState>({ isOpen: false, title: '', message: '' });
   const [isMobileMenuOpen, setIsMobileMenuOpen] = useState(false);
+  const [isChangelogModalOpen, setIsChangelogModalOpen] = useState(false);
 
   useEffect(() => {
     if (typeof window === 'undefined') return;
@@ -4483,11 +4485,25 @@ export default function App() {
                 setShowSchedulePollModal(true);
                 setIsMobileMenuOpen(false);
               }}
+              onOpenChangelogModal={() => {
+                setIsChangelogModalOpen(true);
+                setIsMobileMenuOpen(false);
+              }}
               className="bg-white flex flex-col gap-6"
             />
             <div className="mt-auto pt-3 border-t border-slate-100 flex items-center justify-between text-[10px] text-slate-400">
               <span className="font-semibold">TERAPO</span>
-              <span className="font-mono tabular-nums">{APP_VERSION.display}</span>
+              <button
+                type="button"
+                onClick={() => {
+                  setIsChangelogModalOpen(true);
+                  setIsMobileMenuOpen(false);
+                }}
+                className="font-mono tabular-nums hover:text-indigo-600 hover:underline transition-colors cursor-pointer"
+                title="改定履歴を表示"
+              >
+                {APP_VERSION.display}
+              </button>
             </div>
           </div>
         </div>
@@ -4513,6 +4529,7 @@ export default function App() {
               onToggleUtility={handleToggleUtilityOpen}
               pendingPollCount={pendingSchedulePolls.length}
               onOpenSchedulePollModal={() => setShowSchedulePollModal(true)}
+              onOpenChangelogModal={() => setIsChangelogModalOpen(true)}
               onCollapse={() => handleToggleSidebarCollapse(true)}
             />
           </aside>
@@ -4908,17 +4925,27 @@ export default function App() {
         </Suspense>
       </main>
 
-      {/* フッター（スマホ含む全端末で小さくバージョン確認可能） */}
+      {/* フッター（スマホ含む全端末で小さくバージョン確認・改定履歴表示可能） */}
       <footer
         className={`${
           activeTab === 'chat' ? 'hidden sm:flex' : 'flex'
         } w-full px-4 sm:px-6 lg:px-8 py-2.5 mt-auto border-t border-slate-200/70 text-[11px] text-slate-400 items-center justify-between gap-2 shrink-0`}
       >
         <span className="font-medium text-slate-400">TERAPO</span>
-        <span className="font-mono text-[10px] text-slate-400 tabular-nums whitespace-nowrap">
+        <button
+          type="button"
+          onClick={() => setIsChangelogModalOpen(true)}
+          className="font-mono text-[10px] text-slate-400 hover:text-indigo-600 hover:underline tabular-nums whitespace-nowrap transition-colors cursor-pointer"
+          title="改定履歴を表示"
+        >
           {APP_VERSION.display}
-        </span>
+        </button>
       </footer>
+
+      <ChangelogModal
+        isOpen={isChangelogModalOpen}
+        onClose={() => setIsChangelogModalOpen(false)}
+      />
 
       <ConfirmModal
         {...confirmModal}
