@@ -11,6 +11,8 @@ import {
   CheckSquare,
   CalendarPlus,
   Reply,
+  ReplyAll,
+  Forward,
   AlertTriangle,
   ShieldCheck,
   Loader2,
@@ -26,31 +28,46 @@ import {
   Archive,
   ArchiveRestore,
   ChevronDown,
+  Send,
+  PenSquare,
+  FileEdit,
+  Settings,
 } from 'lucide-react';
 import { API_BASE_URL } from '../../config/api';
 import { AttachmentFile, CalendarEvent, EventType, User } from '../../types';
 import {
+  LocalMailDraftRecord,
   LocalPersonalMailRecord,
+  LocalSentMailRecord,
   MailAttachmentMeta,
+  MailComposeSeed,
   PersonalMailBodyPayload,
   PersonalMailFlagItem,
   PersonalMailHeaderPayload,
   PersonalMailMyAccount,
+  PersonalMailSendPreferences,
 } from '../../types/personalMail';
 import {
   applyServerMailFlags,
   clearLocalMailCacheForUser,
+  deleteLocalDraft,
+  deleteLocalSentMail,
+  loadLocalDrafts,
   loadLocalMailMeta,
   loadLocalMails,
+  loadLocalSentMails,
+  loadMailSendPreferences,
   mergeSyncedHeaders,
   normalizeMailAddressList,
   patchLocalMailRecord,
   saveFetchedMailBody,
+  saveMailSendPreferences,
 } from '../../utils/personalMailDb';
 import { buildSafeMailSrcDoc } from '../../utils/mailHtmlSanitizer';
 import { FilePreviewModal } from '../FilePreviewModal';
 import { QuickTaskFromSourceModal } from '../ProjectManagement/QuickTaskFromSourceModal';
 import { ensureJstIsoString, getLocalDateStr } from '../../utils/dateUtils';
+import { MailComposeModal } from './MailComposeModal';
 
 interface PersonalMailViewProps {
   currentUser: User;
@@ -149,6 +166,57 @@ function sanitizeDownloadFilename(name?: string): string {
   return cleaned || 'attachment';
 }
 
+function normalizeMessageId(id?: string): string {
+  if (!id) return '';
+  return id.trim().replace(/^<|>$/g, '').toLowerCase();
+}
+
+function quoteOriginalMailText(mail: LocalPersonalMailRecord): string {
+  const headerLine = `${formatMailFullDateJst(mail.date)} ${mail.fromText}:`;
+  const rawBody = (mail.textBody || '').trim();
+  if (!rawBody) {
+    return `${headerLine}\n> `;
+  }
+  const quotedLines = rawBody
+    .split(/\r?\n/)
+    .map((line) => `> ${line}`)
+    .join('\n');
+  return `${headerLine}\n${quotedLines}`;
+}
+
+function formatForwardMailText(mail: LocalPersonalMailRecord): string {
+  const lines = [
+    '---------- 転送メッセージ ----------',
+    `差出人: ${mail.fromText}`,
+    `日時: ${formatMailFullDateJst(mail.date)}`,
+    `件名: ${mail.subject || '(件名なし)'}`,
+  ];
+  if (mail.toText) lines.push(`宛先: ${mail.toText}`);
+  if (mail.ccText) lines.push(`CC: ${mail.ccText}`);
+  lines.push('', (mail.textBody || '').trim());
+  return lines.join('\n');
+}
+
+function extractPrimaryReplyAddress(mail: LocalPersonalMailRecord): string {
+  const replyList = normalizeMailAddressList(mail.replyTo);
+  const fromList = normalizeMailAddressList(mail.from, mail.fromText);
+  return (
+    replyList[0]?.address ||
+    fromList[0]?.address ||
+    (mail.fromText.match(/[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}/)?.[0] ?? '')
+  );
+}
+
+function isSelfSentBccCopy(mail: LocalPersonalMailRecord, selfEmailsLower: Set<string>): boolean {
+  if (selfEmailsLower.size === 0) return false;
+  const fromList = normalizeMailAddressList(mail.from, mail.fromText);
+  const fromIsSelf = fromList.some((a) => selfEmailsLower.has(a.address.toLowerCase()));
+  if (!fromIsSelf) return false;
+  const toList = normalizeMailAddressList(mail.to, mail.toText);
+  // 宛先(To)に自分以外の誰かが含まれていれば、自分が送信して自動BCCで戻ってきた控えと判定
+  return toList.some((a) => !selfEmailsLower.has(a.address.toLowerCase()));
+}
+
 export const PersonalMailView: React.FC<PersonalMailViewProps> = ({
   currentUser,
   allUsers,
@@ -168,8 +236,22 @@ export const PersonalMailView: React.FC<PersonalMailViewProps> = ({
   const [toast, setToast] = useState<{ type: 'success' | 'info' | 'error'; text: string } | null>(null);
 
   const [searchQuery, setSearchQuery] = useState('');
+  const [folderMode, setFolderMode] = useState<'inbox' | 'sent' | 'drafts'>('inbox');
   const [filterMode, setFilterMode] = useState<'all' | 'starred' | 'attachments' | 'excluded'>('all');
   const [selectedUidl, setSelectedUidl] = useState<string | null>(null);
+
+  // ローカル送信済み・下書き・作成モーダル・送信設定
+  const [sentMails, setSentMails] = useState<LocalSentMailRecord[]>([]);
+  const [drafts, setDrafts] = useState<LocalMailDraftRecord[]>([]);
+  const [selectedSentId, setSelectedSentId] = useState<string | null>(null);
+  const [composeSeed, setComposeSeed] = useState<MailComposeSeed | null>(null);
+  const [isComposeOpen, setIsComposeOpen] = useState(false);
+  const [sendPrefs, setSendPrefs] = useState<PersonalMailSendPreferences>(() =>
+    loadMailSendPreferences(String(currentUser.id))
+  );
+  const [isPrefsModalOpen, setIsPrefsModalOpen] = useState(false);
+  const [prefsDraftSignature, setPrefsDraftSignature] = useState('');
+  const [prefsDraftAutoBcc, setPrefsDraftAutoBcc] = useState(true);
 
   // 本文取得状態
   const [fetchingBodyUidl, setFetchingBodyUidl] = useState<string | null>(null);
@@ -338,12 +420,17 @@ export const PersonalMailView: React.FC<PersonalMailViewProps> = ({
 
     const hydrate = async () => {
       setIsInitialLoading(true);
-      const [localList, meta] = await Promise.all([
+      const [localList, meta, localSentList, localDraftList] = await Promise.all([
         loadLocalMails(userId, accountId),
         loadLocalMailMeta(userId, accountId),
+        loadLocalSentMails(userId, accountId),
+        loadLocalDrafts(userId, accountId),
       ]);
       if (cancelled) return;
       setMails(localList);
+      setSentMails(localSentList);
+      setDrafts(localDraftList);
+      setSendPrefs(loadMailSendPreferences(userId));
       setLastSyncedAt(meta?.lastSyncedAt || null);
       setServerTotalCount(typeof meta?.lastServerTotalCount === 'number' ? meta.lastServerTotalCount : null);
       setUnloadedServerCount(
@@ -545,6 +632,21 @@ export const PersonalMailView: React.FC<PersonalMailViewProps> = ({
     [mails, selectedUidl]
   );
 
+  const selectedSentMail = useMemo(
+    () => sentMails.find((s) => s.id === selectedSentId) || null,
+    [sentMails, selectedSentId]
+  );
+
+  const selfEmailsLower = useMemo(() => {
+    const set = new Set<string>();
+    if (account?.displayEmail) set.add(account.displayEmail.trim().toLowerCase());
+    if (account?.mailUser && account.mailUser.includes('@')) {
+      set.add(account.mailUser.trim().toLowerCase());
+    }
+    if (currentUser.email) set.add(currentUser.email.trim().toLowerCase());
+    return set;
+  }, [account?.displayEmail, account?.mailUser, currentUser.email]);
+
   // 本文オンデマンド取得
   const fetchMailBody = useCallback(
     async (mail: LocalPersonalMailRecord) => {
@@ -612,6 +714,7 @@ export const PersonalMailView: React.FC<PersonalMailViewProps> = ({
 
   const handleSelectMail = useCallback(
     async (mail: LocalPersonalMailRecord) => {
+      setSelectedSentId(null);
       setSelectedUidl(mail.uidl);
       setBodyFetchError(null);
       setAllowExternalImages(false);
@@ -702,12 +805,158 @@ export const PersonalMailView: React.FC<PersonalMailViewProps> = ({
   const handleClearLocalCache = async () => {
     await clearLocalMailCacheForUser(userId);
     setMails([]);
+    setSentMails([]);
+    setDrafts([]);
     setSelectedUidl(null);
+    setSelectedSentId(null);
     setLastSyncedAt(null);
     setServerTotalCount(null);
     setUnloadedServerCount(null);
     setIsClearConfirmOpen(false);
-    showToast('success', 'この端末に保存されていたメールデータをすべて消去しました。');
+    showToast('success', 'この端末に保存されていたメール・送信済み・下書きをすべて消去しました。');
+  };
+
+  // メール作成・返信・全員返信・転送ハンドラ
+  const openNewCompose = () => {
+    setComposeSeed({
+      mode: 'new',
+      autoBccSelf: sendPrefs.autoBccSelfDefault,
+    });
+    setIsComposeOpen(true);
+  };
+
+  const openReplyCompose = (mail: LocalPersonalMailRecord, replyAll: boolean) => {
+    const primaryReply = extractPrimaryReplyAddress(mail);
+    const toList: string[] = [];
+    const ccList: string[] = [];
+    const seen = new Set<string>();
+
+    const pushUnique = (target: string[], addr: string) => {
+      const clean = addr.trim();
+      const lower = clean.toLowerCase();
+      if (!clean || seen.has(lower)) return;
+      seen.add(lower);
+      target.push(clean);
+    };
+
+    if (primaryReply) {
+      pushUnique(toList, primaryReply);
+    }
+
+    if (replyAll) {
+      const origTo = normalizeMailAddressList(mail.to, mail.toText);
+      const origCc = normalizeMailAddressList(mail.cc, mail.ccText);
+      for (const item of origTo) {
+        if (!selfEmailsLower.has(item.address.toLowerCase())) {
+          pushUnique(ccList, item.address);
+        }
+      }
+      for (const item of origCc) {
+        if (!selfEmailsLower.has(item.address.toLowerCase())) {
+          pushUnique(ccList, item.address);
+        }
+      }
+    }
+
+    const baseSubject = (mail.subject || '').trim();
+    const replySubject = /^re:\s*/i.test(baseSubject) ? baseSubject : `Re: ${baseSubject}`;
+    setComposeSeed({
+      mode: replyAll ? 'replyAll' : 'reply',
+      to: toList.join(', '),
+      cc: ccList.join(', '),
+      autoBccSelf: sendPrefs.autoBccSelfDefault,
+      subject: replySubject,
+      textBody: quoteOriginalMailText(mail),
+      inReplyTo: mail.messageId,
+      references: mail.messageId,
+    });
+    setIsComposeOpen(true);
+  };
+
+  const openForwardCompose = (mail: LocalPersonalMailRecord) => {
+    const baseSubject = (mail.subject || '').trim();
+    const fwdSubject = /^(fwd|fw):\s*/i.test(baseSubject) ? baseSubject : `Fwd: ${baseSubject}`;
+    setComposeSeed({
+      mode: 'forward',
+      autoBccSelf: sendPrefs.autoBccSelfDefault,
+      subject: fwdSubject,
+      textBody: formatForwardMailText(mail),
+    });
+    setIsComposeOpen(true);
+  };
+
+  const openForwardFromSent = (sent: LocalSentMailRecord) => {
+    const baseSubject = (sent.subject || '').trim();
+    const fwdSubject = /^(fwd|fw):\s*/i.test(baseSubject) ? baseSubject : `Fwd: ${baseSubject}`;
+    const body = [
+      '---------- 送信済みメッセージ ----------',
+      `宛先: ${sent.to.join(', ')}`,
+      sent.cc.length > 0 ? `CC: ${sent.cc.join(', ')}` : '',
+      `送信日時: ${formatMailFullDateJst(sent.sentAt)}`,
+      `件名: ${sent.subject}`,
+      '',
+      sent.textBody,
+    ]
+      .filter((line, idx, arr) => !(line === '' && idx < 4 && arr[idx - 1] !== ''))
+      .join('\n');
+
+    setComposeSeed({
+      mode: 'forward',
+      autoBccSelf: sendPrefs.autoBccSelfDefault,
+      subject: fwdSubject,
+      textBody: body,
+    });
+    setIsComposeOpen(true);
+  };
+
+  const openDraftInCompose = (draft: LocalMailDraftRecord) => {
+    setComposeSeed({
+      draftId: draft.id,
+      mode: draft.mode,
+      to: draft.to,
+      cc: draft.cc,
+      bcc: draft.bcc,
+      autoBccSelf: draft.autoBccSelf,
+      subject: draft.subject,
+      textBody: draft.textBody,
+      inReplyTo: draft.inReplyTo,
+      references: draft.references,
+    });
+    setIsComposeOpen(true);
+  };
+
+  const handleDeleteDraftItem = async (draftId: string, e: React.MouseEvent) => {
+    e.stopPropagation();
+    await deleteLocalDraft(userId, accountId, draftId);
+    setDrafts((prev) => prev.filter((d) => d.id !== draftId));
+    showToast('info', '下書きを削除しました。');
+  };
+
+  const handleDeleteSentItem = async (sentId: string) => {
+    await deleteLocalSentMail(userId, accountId, sentId);
+    setSentMails((prev) => prev.filter((s) => s.id !== sentId));
+    if (selectedSentId === sentId) {
+      setSelectedSentId(null);
+    }
+    showToast('info', 'この端末の送信済み履歴から削除しました。');
+  };
+
+  const openPrefsModal = () => {
+    setPrefsDraftSignature(sendPrefs.signature);
+    setPrefsDraftAutoBcc(sendPrefs.autoBccSelfDefault);
+    setIsPrefsModalOpen(true);
+  };
+
+  const handleSaveSendPrefs = (e: React.FormEvent) => {
+    e.preventDefault();
+    const next: PersonalMailSendPreferences = {
+      signature: prefsDraftSignature,
+      autoBccSelfDefault: prefsDraftAutoBcc,
+    };
+    saveMailSendPreferences(userId, next);
+    setSendPrefs(next);
+    setIsPrefsModalOpen(false);
+    showToast('success', '署名・送信設定を保存しました。');
   };
 
   // 添付ファイル取得（プレビューまたはダウンロード）
@@ -833,7 +1082,7 @@ export const PersonalMailView: React.FC<PersonalMailViewProps> = ({
   // 除外済み一覧
   const excludedMails = useMemo(() => mails.filter((m) => m.isHiddenLocally), [mails]);
 
-  // 絞り込み一覧
+  // 絞り込み一覧（受信箱）
   const filteredMails = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
     const sourceList = filterMode === 'excluded' ? excludedMails : visibleMails;
@@ -845,6 +1094,51 @@ export const PersonalMailView: React.FC<PersonalMailViewProps> = ({
       return haystack.includes(q);
     });
   }, [visibleMails, excludedMails, filterMode, searchQuery]);
+
+  // 送信済み統合一覧（この端末の送信履歴 + 他端末等から自動BCCで受信した自分の送信控えを Message-ID 重複排除して統合）
+  const combinedSentItems = useMemo(() => {
+    type SentListItem =
+      | { kind: 'local'; timestamp: number; record: LocalSentMailRecord }
+      | { kind: 'bcc'; timestamp: number; record: LocalPersonalMailRecord };
+
+    const localMsgIds = new Set<string>();
+    const items: SentListItem[] = [];
+
+    for (const rec of sentMails) {
+      const normId = normalizeMessageId(rec.messageId);
+      if (normId) localMsgIds.add(normId);
+      items.push({ kind: 'local', timestamp: rec.timestamp || 0, record: rec });
+    }
+
+    for (const mail of mails) {
+      if (!isSelfSentBccCopy(mail, selfEmailsLower)) continue;
+      const normId = normalizeMessageId(mail.messageId);
+      if (normId && localMsgIds.has(normId)) continue;
+      items.push({ kind: 'bcc', timestamp: mail.timestamp || 0, record: mail });
+    }
+
+    items.sort((a, b) => b.timestamp - a.timestamp);
+    const q = searchQuery.trim().toLowerCase();
+    if (!q) return items;
+
+    return items.filter((item) => {
+      if (item.kind === 'local') {
+        const r = item.record;
+        return [r.subject, r.to.join(' '), r.cc.join(' '), r.textBody].join(' ').toLowerCase().includes(q);
+      }
+      const m = item.record;
+      return [m.subject, m.toText, m.ccText || '', m.textBody || ''].join(' ').toLowerCase().includes(q);
+    });
+  }, [sentMails, mails, selfEmailsLower, searchQuery]);
+
+  // 下書き絞り込み
+  const filteredDrafts = useMemo(() => {
+    const q = searchQuery.trim().toLowerCase();
+    if (!q) return drafts;
+    return drafts.filter((d) =>
+      [d.subject, d.to, d.cc, d.textBody].join(' ').toLowerCase().includes(q)
+    );
+  }, [drafts, searchQuery]);
 
   // サニタイズ済みHTML（sandboxed iframe srcDoc）
   const sanitizedHtml = useMemo(() => {
@@ -931,25 +1225,42 @@ export const PersonalMailView: React.FC<PersonalMailViewProps> = ({
           </div>
         </div>
 
-        <div className="flex items-center gap-2 shrink-0">
+        <div className="flex flex-wrap items-center gap-2 shrink-0">
+          <button
+            type="button"
+            onClick={openNewCompose}
+            className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-xs font-bold text-white bg-indigo-600 hover:bg-indigo-700 shadow-xs transition-colors cursor-pointer whitespace-nowrap"
+          >
+            <PenSquare className="w-3.5 h-3.5" />
+            <span>新規作成</span>
+          </button>
           <button
             type="button"
             onClick={handleSyncHeaders}
             disabled={isSyncing}
-            className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-xs font-bold text-white bg-indigo-600 hover:bg-indigo-700 disabled:opacity-60 shadow-xs transition-colors cursor-pointer whitespace-nowrap"
+            className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl text-xs font-bold text-indigo-700 bg-indigo-50 hover:bg-indigo-100 border border-indigo-200 disabled:opacity-60 transition-colors cursor-pointer whitespace-nowrap"
           >
             <RefreshCw className={`w-3.5 h-3.5 ${isSyncing ? 'animate-spin' : ''}`} />
             {isSyncing ? '確認中...' : '新着を確認'}
           </button>
           <button
             type="button"
+            onClick={openPrefsModal}
+            className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl text-xs font-bold text-slate-600 bg-slate-100 hover:bg-slate-200 transition-colors cursor-pointer whitespace-nowrap"
+            title="メール署名・自分宛て自動BCCの初期設定"
+          >
+            <Settings className="w-3.5 h-3.5" />
+            <span className="hidden md:inline">送信設定</span>
+          </button>
+          <button
+            type="button"
             onClick={() => setIsClearConfirmOpen(true)}
-            disabled={mails.length === 0}
+            disabled={mails.length === 0 && sentMails.length === 0 && drafts.length === 0}
             className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl text-xs font-bold text-slate-600 bg-slate-100 hover:bg-rose-50 hover:text-rose-700 disabled:opacity-40 transition-colors cursor-pointer whitespace-nowrap"
             title="この端末のブラウザ（IndexedDB）に保存されているメールキャッシュを完全消去します"
           >
             <Trash2 className="w-3.5 h-3.5" />
-            <span className="hidden sm:inline">端末データ消去</span>
+            <span className="hidden xl:inline">端末データ消去</span>
           </button>
         </div>
       </div>
@@ -1009,18 +1320,81 @@ export const PersonalMailView: React.FC<PersonalMailViewProps> = ({
         {/* 左ペイン: メール一覧 */}
         <div
           className={`${
-            selectedMail ? 'hidden lg:flex' : 'flex'
+            selectedMail || selectedSentMail ? 'hidden lg:flex' : 'flex'
           } flex-col w-full lg:w-[360px] xl:w-[400px] lg:border-r border-slate-200 shrink-0 min-h-0`}
         >
-          {/* 検索＆フィルタ */}
+          {/* フォルダ切替（受信箱 / 送信済み / 下書き）＆ 検索＆フィルタ */}
           <div className="p-3 border-b border-slate-100 space-y-2.5 bg-slate-50/70">
+            <div className="grid grid-cols-3 gap-1 bg-slate-200/70 p-0.5 rounded-xl text-[11px] font-bold">
+              <button
+                type="button"
+                onClick={() => {
+                  setFolderMode('inbox');
+                  setSelectedSentId(null);
+                }}
+                className={`py-1.5 px-2 rounded-lg transition-colors cursor-pointer inline-flex items-center justify-center gap-1 whitespace-nowrap ${
+                  folderMode === 'inbox'
+                    ? 'bg-white text-indigo-700 shadow-2xs'
+                    : 'text-slate-600 hover:text-slate-900'
+                }`}
+              >
+                <Inbox className="w-3.5 h-3.5 shrink-0" />
+                <span>受信箱</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setFolderMode('sent');
+                  setSelectedUidl(null);
+                }}
+                className={`py-1.5 px-2 rounded-lg transition-colors cursor-pointer inline-flex items-center justify-center gap-1 whitespace-nowrap ${
+                  folderMode === 'sent'
+                    ? 'bg-white text-indigo-700 shadow-2xs'
+                    : 'text-slate-600 hover:text-slate-900'
+                }`}
+              >
+                <Send className="w-3.5 h-3.5 shrink-0" />
+                <span>送信済み</span>
+                {combinedSentItems.length > 0 && (
+                  <span className="text-[10px] text-slate-400">({combinedSentItems.length})</span>
+                )}
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setFolderMode('drafts');
+                  setSelectedUidl(null);
+                  setSelectedSentId(null);
+                }}
+                className={`py-1.5 px-2 rounded-lg transition-colors cursor-pointer inline-flex items-center justify-center gap-1 whitespace-nowrap ${
+                  folderMode === 'drafts'
+                    ? 'bg-white text-indigo-700 shadow-2xs'
+                    : 'text-slate-600 hover:text-slate-900'
+                }`}
+              >
+                <FileEdit className="w-3.5 h-3.5 shrink-0" />
+                <span>下書き</span>
+                {drafts.length > 0 && (
+                  <span className="px-1.5 py-0.2 rounded-full bg-indigo-100 text-indigo-700 text-[10px]">
+                    {drafts.length}
+                  </span>
+                )}
+              </button>
+            </div>
+
             <div className="relative">
               <Search className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
               <input
                 type="text"
                 value={searchQuery}
                 onChange={(e) => setSearchQuery(e.target.value)}
-                placeholder="件名・差出人・受信済み本文を検索..."
+                placeholder={
+                  folderMode === 'sent'
+                    ? '宛先・件名・本文を検索...'
+                    : folderMode === 'drafts'
+                    ? '下書きを検索...'
+                    : '件名・差出人・受信済み本文を検索...'
+                }
                 className="w-full pl-8 pr-8 py-1.5 text-xs bg-white border border-slate-200 rounded-xl focus:outline-none focus:ring-2 focus:ring-indigo-500"
               />
               {searchQuery && (
@@ -1034,37 +1408,176 @@ export const PersonalMailView: React.FC<PersonalMailViewProps> = ({
               )}
             </div>
 
-            <div className="grid grid-cols-4 gap-1 bg-slate-200/60 p-0.5 rounded-lg text-[11px] font-bold">
-              {(
-                [
-                  { id: 'all', label: 'すべて' },
-                  { id: 'starred', label: 'スター' },
-                  { id: 'attachments', label: '添付' },
-                  {
-                    id: 'excluded',
-                    label: excludedMails.length > 0 ? `除外 (${excludedMails.length})` : '除外',
-                  },
-                ] as const
-              ).map((tab) => (
-                <button
-                  key={tab.id}
-                  type="button"
-                  onClick={() => setFilterMode(tab.id)}
-                  className={`py-1 px-1 rounded-md transition-colors cursor-pointer whitespace-nowrap truncate ${
-                    filterMode === tab.id
-                      ? 'bg-white text-indigo-700 shadow-2xs'
-                      : 'text-slate-600 hover:text-slate-900'
-                  }`}
-                >
-                  {tab.label}
-                </button>
-              ))}
-            </div>
+            {folderMode === 'inbox' && (
+              <div className="grid grid-cols-4 gap-1 bg-slate-200/60 p-0.5 rounded-lg text-[11px] font-bold">
+                {(
+                  [
+                    { id: 'all', label: 'すべて' },
+                    { id: 'starred', label: 'スター' },
+                    { id: 'attachments', label: '添付' },
+                    {
+                      id: 'excluded',
+                      label: excludedMails.length > 0 ? `除外 (${excludedMails.length})` : '除外',
+                    },
+                  ] as const
+                ).map((tab) => (
+                  <button
+                    key={tab.id}
+                    type="button"
+                    onClick={() => setFilterMode(tab.id)}
+                    className={`py-1 px-1 rounded-md transition-colors cursor-pointer whitespace-nowrap truncate ${
+                      filterMode === tab.id
+                        ? 'bg-white text-indigo-700 shadow-2xs'
+                        : 'text-slate-600 hover:text-slate-900'
+                    }`}
+                  >
+                    {tab.label}
+                  </button>
+                ))}
+              </div>
+            )}
           </div>
 
           {/* リスト本体 */}
           <div className="flex-1 overflow-y-auto divide-y divide-slate-100">
-            {isInitialLoading ? (
+            {folderMode === 'sent' ? (
+              combinedSentItems.length === 0 ? (
+                <div className="py-16 px-6 text-center space-y-2 text-xs text-slate-400">
+                  <Send className="w-8 h-8 mx-auto text-slate-300" />
+                  <p className="font-medium text-slate-500">送信済みメールはまだありません</p>
+                  <p className="text-[11px]">
+                    「新規作成」や「返信」から送信したメール、または別端末からの自動BCC控えがここに表示されます。
+                  </p>
+                </div>
+              ) : (
+                combinedSentItems.map((item) => {
+                  if (item.kind === 'local') {
+                    const rec = item.record;
+                    const isSelected = selectedSentId === rec.id;
+                    return (
+                      <div
+                        key={`local-${rec.id}`}
+                        onClick={() => {
+                          setSelectedUidl(null);
+                          setSelectedSentId(rec.id);
+                        }}
+                        className={`px-3.5 py-3 cursor-pointer transition-colors ${
+                          isSelected
+                            ? 'bg-indigo-50/90 border-l-4 border-l-indigo-600'
+                            : 'bg-white hover:bg-slate-50 border-l-4 border-l-transparent'
+                        }`}
+                      >
+                        <div className="flex items-start justify-between gap-2">
+                          <span className="text-xs font-semibold text-slate-800 truncate">
+                            宛先: {rec.to.join(', ')}
+                          </span>
+                          <div className="flex items-center gap-1 shrink-0">
+                            {rec.attachments.length > 0 && (
+                              <Paperclip className="w-3 h-3 text-slate-400" />
+                            )}
+                            <span className="text-[10px] text-slate-400 tabular-nums whitespace-nowrap">
+                              {formatMailListDateJst(rec.sentAt)}
+                            </span>
+                          </div>
+                        </div>
+                        <div className="mt-1 flex items-center justify-between gap-2">
+                          <p className="text-xs font-medium text-slate-700 truncate">
+                            {rec.subject || '(件名なし)'}
+                          </p>
+                          {rec.autoBccSelf && (
+                            <span className="text-[9px] font-bold px-1.5 py-0.5 rounded bg-emerald-50 text-emerald-700 border border-emerald-200 shrink-0 whitespace-nowrap">
+                              BCC控え有
+                            </span>
+                          )}
+                        </div>
+                        <div className="mt-1 text-[10px] text-slate-400 truncate">
+                          {(rec.textBody || '').replace(/\s+/g, ' ').slice(0, 65) || '(本文なし)'}
+                        </div>
+                      </div>
+                    );
+                  }
+                  const mail = item.record;
+                  const isSelected = selectedUidl === mail.uidl;
+                  return (
+                    <div
+                      key={`bcc-${mail.uidl}`}
+                      onClick={() => handleSelectMail(mail)}
+                      className={`px-3.5 py-3 cursor-pointer transition-colors ${
+                        isSelected
+                          ? 'bg-indigo-50/90 border-l-4 border-l-indigo-600'
+                          : 'bg-white hover:bg-slate-50 border-l-4 border-l-transparent'
+                      }`}
+                    >
+                      <div className="flex items-start justify-between gap-2">
+                        <span className="text-xs font-semibold text-slate-800 truncate">
+                          宛先: {mail.toText || '(宛先不明)'}
+                        </span>
+                        <div className="flex items-center gap-1 shrink-0">
+                          {mail.hasAttachments && <Paperclip className="w-3 h-3 text-slate-400" />}
+                          <span className="text-[10px] text-slate-400 tabular-nums whitespace-nowrap">
+                            {formatMailListDateJst(mail.date)}
+                          </span>
+                        </div>
+                      </div>
+                      <div className="mt-1 flex items-center justify-between gap-2">
+                        <p className="text-xs font-medium text-slate-700 truncate">
+                          {mail.subject || '(件名なし)'}
+                        </p>
+                        <span className="text-[9px] font-bold px-1.5 py-0.5 rounded bg-sky-50 text-sky-700 border border-sky-200 shrink-0 whitespace-nowrap">
+                          BCC受信控え
+                        </span>
+                      </div>
+                      <div className="mt-1 text-[10px] text-slate-400 truncate">
+                        {mail.bodyFetched
+                          ? (mail.textBody || '').replace(/\s+/g, ' ').slice(0, 65) || '(本文保存済み)'
+                          : '選択時に本文を受信'}
+                      </div>
+                    </div>
+                  );
+                })
+              )
+            ) : folderMode === 'drafts' ? (
+              filteredDrafts.length === 0 ? (
+                <div className="py-16 px-6 text-center space-y-2 text-xs text-slate-400">
+                  <FileEdit className="w-8 h-8 mx-auto text-slate-300" />
+                  <p className="font-medium text-slate-500">下書きはありません</p>
+                  <p className="text-[11px]">作成画面で「下書き保存」を押すとこの端末に一時保存されます。</p>
+                </div>
+              ) : (
+                filteredDrafts.map((draft) => (
+                  <div
+                    key={draft.id}
+                    onClick={() => openDraftInCompose(draft)}
+                    className="px-3.5 py-3 cursor-pointer hover:bg-indigo-50/50 transition-colors bg-white"
+                  >
+                    <div className="flex items-start justify-between gap-2">
+                      <span className="text-xs font-semibold text-slate-800 truncate">
+                        宛先: {draft.to || '(未入力)'}
+                      </span>
+                      <div className="flex items-center gap-1.5 shrink-0">
+                        <span className="text-[10px] text-slate-400 tabular-nums whitespace-nowrap">
+                          {formatMailListDateJst(draft.updatedAt)}
+                        </span>
+                        <button
+                          type="button"
+                          onClick={(e) => handleDeleteDraftItem(draft.id, e)}
+                          className="p-0.5 text-slate-300 hover:text-rose-600 rounded cursor-pointer"
+                          title="下書きを削除"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                        </button>
+                      </div>
+                    </div>
+                    <p className="mt-1 text-xs font-medium text-indigo-700 truncate">
+                      {draft.subject || '(件名なし)'}
+                    </p>
+                    <div className="mt-1 text-[10px] text-slate-400 truncate">
+                      {(draft.textBody || '').replace(/\s+/g, ' ').slice(0, 65) || '(本文未入力)'}
+                    </div>
+                  </div>
+                ))
+              )
+            ) : isInitialLoading ? (
               <div className="py-16 flex flex-col items-center justify-center gap-2 text-xs text-slate-500">
                 <Loader2 className="w-5 h-5 animate-spin text-indigo-500" />
                 <span>ローカルキャッシュを読み込み中...</span>
@@ -1181,7 +1694,7 @@ export const PersonalMailView: React.FC<PersonalMailViewProps> = ({
             )}
 
             {/* 保存済みメール最下部：さらに過去のメールを読み込むボタン */}
-            {filterMode !== 'excluded' && !isInitialLoading && visibleMails.length > 0 && (
+            {folderMode === 'inbox' && filterMode !== 'excluded' && !isInitialLoading && visibleMails.length > 0 && (
               <div className="p-3 bg-slate-50/70">
                 {remainingOlderCount > 0 ? (
                   <button
@@ -1212,18 +1725,114 @@ export const PersonalMailView: React.FC<PersonalMailViewProps> = ({
           </div>
         </div>
 
-        {/* 右ペイン: メール詳細 */}
+        {/* 右ペイン: メール詳細（受信メールまたはローカル送信済みメール） */}
         <div
           className={`${
-            selectedMail ? 'flex' : 'hidden lg:flex'
+            selectedMail || selectedSentMail ? 'flex' : 'hidden lg:flex'
           } flex-1 flex-col min-w-0 min-h-0 bg-white`}
         >
-          {!selectedMail ? (
+          {selectedSentMail ? (
+            <>
+              {/* 送信済み詳細アクションバー */}
+              <div className="px-4 py-2.5 bg-slate-50 border-b border-slate-200 flex flex-wrap items-center justify-between gap-2 shrink-0">
+                <div className="flex items-center gap-1.5">
+                  <button
+                    type="button"
+                    onClick={() => setSelectedSentId(null)}
+                    className="lg:hidden inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg text-xs font-bold text-slate-700 bg-white border border-slate-200 hover:bg-slate-100 cursor-pointer"
+                  >
+                    <ArrowLeft className="w-3.5 h-3.5" />
+                    一覧
+                  </button>
+                  <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-emerald-50 text-emerald-700 border border-emerald-200 text-xs font-bold">
+                    <Send className="w-3.5 h-3.5" />
+                    送信済み（この端末の控え）
+                  </span>
+                </div>
+                <div className="flex items-center gap-1.5">
+                  <button
+                    type="button"
+                    onClick={() => openForwardFromSent(selectedSentMail)}
+                    className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg text-xs font-bold text-indigo-700 bg-indigo-50 hover:bg-indigo-100 border border-indigo-200 transition-colors cursor-pointer whitespace-nowrap"
+                  >
+                    <Forward className="w-3.5 h-3.5" />
+                    <span>転送・再作成</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => handleDeleteSentItem(selectedSentMail.id)}
+                    className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg text-xs font-semibold text-slate-500 hover:text-rose-600 hover:bg-rose-50 transition-colors cursor-pointer whitespace-nowrap"
+                  >
+                    <Trash2 className="w-3.5 h-3.5" />
+                    <span>履歴削除</span>
+                  </button>
+                </div>
+              </div>
+
+              <div className="px-5 py-4 border-b border-slate-100 space-y-2 shrink-0">
+                <h3 className="text-base font-bold text-slate-900 leading-snug break-words">
+                  {selectedSentMail.subject || '(件名なし)'}
+                </h3>
+                <div className="grid grid-cols-1 sm:grid-cols-[auto_1fr] gap-x-3 gap-y-1 text-xs">
+                  <span className="font-bold text-slate-400">差出人</span>
+                  <span className="text-slate-700 font-mono break-all">{selectedSentMail.from}</span>
+                  <span className="font-bold text-slate-400">宛先</span>
+                  <span className="text-slate-800 font-mono break-all">{selectedSentMail.to.join(', ')}</span>
+                  {selectedSentMail.cc.length > 0 && (
+                    <>
+                      <span className="font-bold text-slate-400">CC</span>
+                      <span className="text-slate-600 font-mono break-all">{selectedSentMail.cc.join(', ')}</span>
+                    </>
+                  )}
+                  {selectedSentMail.bcc.length > 0 && (
+                    <>
+                      <span className="font-bold text-slate-400">BCC</span>
+                      <span className="text-slate-600 font-mono break-all">
+                        {selectedSentMail.bcc.join(', ')}
+                        {selectedSentMail.autoBccSelf ? '（自分宛て自動BCC含む）' : ''}
+                      </span>
+                    </>
+                  )}
+                  <span className="font-bold text-slate-400">送信日時</span>
+                  <span className="text-slate-500">{formatMailFullDateJst(selectedSentMail.sentAt)}</span>
+                </div>
+              </div>
+
+              <div className="flex-1 overflow-y-auto p-5 space-y-4">
+                <pre className="whitespace-pre-wrap break-words font-sans text-sm leading-relaxed text-slate-800 bg-slate-50/60 border border-slate-100 rounded-xl p-4">
+                  {selectedSentMail.textBody || '(本文なし)'}
+                </pre>
+
+                {selectedSentMail.attachments.length > 0 && (
+                  <div className="pt-3 border-t border-slate-100 space-y-2">
+                    <div className="text-xs font-bold text-slate-700 flex items-center gap-1.5">
+                      <Paperclip className="w-4 h-4 text-indigo-600" />
+                      送信した添付ファイル（{selectedSentMail.attachments.length}件・メタ情報のみ記録）
+                    </div>
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                      {selectedSentMail.attachments.map((att, idx) => (
+                        <div
+                          key={`${selectedSentMail.id}-att-${idx}`}
+                          className="flex items-center gap-2 p-2.5 rounded-xl border border-slate-200 bg-slate-50/70"
+                        >
+                          <FileText className="w-4 h-4 text-indigo-500 shrink-0" />
+                          <div className="min-w-0">
+                            <div className="text-xs font-bold text-slate-800 truncate">{att.filename}</div>
+                            <div className="text-[10px] text-slate-400">{formatFileSize(att.size)}</div>
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                )}
+              </div>
+            </>
+          ) : !selectedMail ? (
             <div className="flex-1 flex flex-col items-center justify-center p-8 text-center text-slate-400 space-y-2">
               <MailOpen className="w-10 h-10 text-slate-200" />
               <p className="text-sm font-medium text-slate-500">メールを選択して本文を表示</p>
               <p className="text-xs text-slate-400 max-w-sm">
-                選択したメールの本文だけをオンデマンドで受信し、この端末のブラウザ内へ保存します。
+                選択したメールの本文だけをオンデマンドで受信し、この端末のブラウザ内へ保存します。右上の「新規作成」からメール送信も行えます。
               </p>
             </div>
           ) : (
@@ -1286,8 +1895,35 @@ export const PersonalMailView: React.FC<PersonalMailViewProps> = ({
                   </button>
                 </div>
 
-                {/* TERAPO連携アクション */}
+                {/* 返信・転送・TERAPO連携アクション */}
                 <div className="flex flex-wrap items-center gap-1.5">
+                  <button
+                    type="button"
+                    onClick={() => openReplyCompose(selectedMail, false)}
+                    className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg text-xs font-bold text-white bg-indigo-600 hover:bg-indigo-700 transition-colors cursor-pointer whitespace-nowrap"
+                    title="TERAPOから差出人へ返信"
+                  >
+                    <Reply className="w-3.5 h-3.5" />
+                    <span>返信</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => openReplyCompose(selectedMail, true)}
+                    className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg text-xs font-bold text-indigo-700 bg-white hover:bg-indigo-50 border border-indigo-200 transition-colors cursor-pointer whitespace-nowrap"
+                    title="TERAPOから全員へ返信"
+                  >
+                    <ReplyAll className="w-3.5 h-3.5" />
+                    <span>全員に返信</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => openForwardCompose(selectedMail)}
+                    className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg text-xs font-bold text-slate-700 bg-white hover:bg-slate-100 border border-slate-200 transition-colors cursor-pointer whitespace-nowrap"
+                    title="TERAPOからこのメールを転送"
+                  >
+                    <Forward className="w-3.5 h-3.5" />
+                    <span>転送</span>
+                  </button>
                   <button
                     type="button"
                     onClick={() => setIsQuickTaskOpen(true)}
@@ -1311,11 +1947,10 @@ export const PersonalMailView: React.FC<PersonalMailViewProps> = ({
                   {mailtoHref && (
                     <a
                       href={mailtoHref}
-                      className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg text-xs font-bold text-slate-700 bg-white hover:bg-slate-100 border border-slate-200 transition-colors whitespace-nowrap"
-                      title="端末のメールソフトで返信を作成"
+                      className="inline-flex items-center gap-1 px-2 py-1.5 rounded-lg text-[11px] font-semibold text-slate-500 hover:text-slate-800 hover:bg-slate-100 transition-colors whitespace-nowrap"
+                      title="PC/スマホの外部メールソフトを起動して返信"
                     >
-                      <Reply className="w-3.5 h-3.5" />
-                      <span>メーラーで返信</span>
+                      <span>外部メーラー</span>
                     </a>
                   )}
                 </div>
@@ -1682,7 +2317,7 @@ export const PersonalMailView: React.FC<PersonalMailViewProps> = ({
               端末内のメールデータを消去しますか？
             </h4>
             <p className="text-xs text-slate-600 leading-relaxed">
-              このブラウザ（IndexedDB）に保存されているメール一覧・本文をすべて削除します。メールサーバー上の元メールおよび端末間同期済みの既読・スター・除外状態は維持されます。
+              このブラウザ（IndexedDB）に保存されている受信メール一覧・本文・送信済み履歴・下書きをすべて削除します。メールサーバー上の元メール、同期済みの既読・スター・除外状態、および署名設定は維持されます。
             </p>
             <div className="flex justify-end gap-2">
               <button
@@ -1700,6 +2335,112 @@ export const PersonalMailView: React.FC<PersonalMailViewProps> = ({
                 消去する
               </button>
             </div>
+          </div>
+        </div>
+      )}
+
+      {/* メール作成・返信・転送モーダル */}
+      <MailComposeModal
+        isOpen={isComposeOpen}
+        onClose={() => setIsComposeOpen(false)}
+        currentUser={currentUser}
+        allUsers={allUsers}
+        account={account}
+        seed={composeSeed}
+        sendPrefs={sendPrefs}
+        onSent={(record, deletedDraftId) => {
+          setSentMails((prev) => [record, ...prev]);
+          if (deletedDraftId) {
+            setDrafts((prev) => prev.filter((d) => d.id !== deletedDraftId));
+          }
+          showToast(
+            'success',
+            record.autoBccSelf
+              ? 'メールを送信しました（自分宛て自動BCC控えも送信済み）。'
+              : 'メールを送信しました。'
+          );
+        }}
+        onDraftSaved={(savedDraft) => {
+          setDrafts((prev) => {
+            const exists = prev.some((d) => d.id === savedDraft.id);
+            const next = exists
+              ? prev.map((d) => (d.id === savedDraft.id ? savedDraft : d))
+              : [savedDraft, ...prev];
+            return [...next].sort((a, b) => (b.timestamp || 0) - (a.timestamp || 0));
+          });
+          showToast('info', '下書きをこの端末に保存しました。');
+        }}
+      />
+
+      {/* 署名・送信設定モーダル */}
+      {isPrefsModalOpen && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-900/50 backdrop-blur-xs"
+          onClick={() => setIsPrefsModalOpen(false)}
+        >
+          <div
+            className="bg-white rounded-2xl max-w-md w-full shadow-2xl border border-slate-200 overflow-hidden"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="px-5 py-3.5 bg-slate-50 border-b border-slate-200 flex items-center justify-between">
+              <h4 className="font-bold text-slate-900 text-sm flex items-center gap-2">
+                <Settings className="w-4 h-4 text-indigo-600" />
+                メール署名・送信設定
+              </h4>
+              <button
+                type="button"
+                onClick={() => setIsPrefsModalOpen(false)}
+                className="p-1 text-slate-400 hover:text-slate-700 cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            <form onSubmit={handleSaveSendPrefs} className="p-5 space-y-4 text-xs">
+              <div className="rounded-xl border border-emerald-200 bg-emerald-50/60 p-3 space-y-1.5">
+                <label className="flex items-center gap-2 cursor-pointer font-bold text-emerald-900">
+                  <input
+                    type="checkbox"
+                    checked={prefsDraftAutoBcc}
+                    onChange={(e) => setPrefsDraftAutoBcc(e.target.checked)}
+                    className="rounded text-emerald-600"
+                  />
+                  <span>送信時に「自分宛て自動BCC」を初期状態で ON にする</span>
+                </label>
+                <p className="text-[11px] text-emerald-800 leading-relaxed pl-6">
+                  POP3環境ではサーバーに送信済みフォルダがないため、ONにしておくとPCのメールソフトや別端末のTERAPOにも送信控えが届きます（送信ごとに個別切替も可能です）。
+                </p>
+              </div>
+
+              <div className="space-y-1.5">
+                <label className="block font-bold text-slate-700">メール署名（任意）</label>
+                <textarea
+                  rows={5}
+                  value={prefsDraftSignature}
+                  onChange={(e) => setPrefsDraftSignature(e.target.value)}
+                  placeholder={`例:\n株式会社〇〇 営業部\n${currentUser.name}\nTEL: 000-000-0000`}
+                  className="w-full px-3 py-2 border border-slate-200 rounded-xl font-sans text-xs leading-relaxed focus:outline-none focus:ring-2 focus:ring-indigo-500"
+                />
+                <p className="text-[11px] text-slate-400">
+                  設定した署名は新規作成・返信・転送時に自動挿入されます（この端末に保存）。
+                </p>
+              </div>
+
+              <div className="pt-2 flex justify-end gap-2">
+                <button
+                  type="button"
+                  onClick={() => setIsPrefsModalOpen(false)}
+                  className="px-4 py-2 rounded-xl font-bold text-slate-600 bg-slate-100 hover:bg-slate-200 cursor-pointer"
+                >
+                  キャンセル
+                </button>
+                <button
+                  type="submit"
+                  className="px-4 py-2 rounded-xl font-bold text-white bg-indigo-600 hover:bg-indigo-700 cursor-pointer"
+                >
+                  設定を保存
+                </button>
+              </div>
+            </form>
           </div>
         </div>
       )}

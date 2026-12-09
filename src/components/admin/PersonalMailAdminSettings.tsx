@@ -300,6 +300,9 @@ export const PersonalMailAdminSettings: React.FC<PersonalMailAdminSettingsProps>
             receiveHost: serverDraft.receiveHost.trim(),
             receivePort: Number(serverDraft.receivePort) || getDefaultPort(serverDraft.protocol, serverDraft.receiveSecure),
             receiveSecure: Boolean(serverDraft.receiveSecure),
+            smtpHost: serverDraft.smtpHost.trim() || undefined,
+            smtpPort: serverDraft.smtpHost.trim() ? Number(serverDraft.smtpPort) || 587 : undefined,
+            smtpSecure: serverDraft.smtpHost.trim() ? Boolean(serverDraft.smtpSecure) : undefined,
           });
       const res = await fetch(url, {
         method: 'POST',
@@ -506,10 +509,10 @@ export const PersonalMailAdminSettings: React.FC<PersonalMailAdminSettingsProps>
           <div>
             <h3 className="text-base font-bold text-slate-900 flex items-center gap-2">
               <Mail className="w-5 h-5 text-indigo-600" />
-              個人メール連携設定（受信サーバー・メンバー割り当て）
+              個人メール連携設定（送受信サーバー・メンバー割り当て）
             </h3>
             <p className="text-xs text-slate-500 mt-1">
-              許可された会社メールサーバーを登録し、各メンバーの受信ID・パスワードを管理者側で事前設定します。
+              許可された会社メールサーバー（受信POP3/IMAP・送信SMTP）を登録し、各メンバーのID・パスワードを管理者側で事前設定します。
             </p>
           </div>
           <button
@@ -644,6 +647,15 @@ export const PersonalMailAdminSettings: React.FC<PersonalMailAdminSettingsProps>
                         <span className="px-2 py-0.5 text-[10px] font-bold rounded-md bg-indigo-50 text-indigo-700 border border-indigo-200 uppercase">
                           {srv.protocol}（読み取り専用）
                         </span>
+                        {srv.smtpHost ? (
+                          <span className="px-2 py-0.5 text-[10px] font-bold rounded-md bg-sky-50 text-sky-700 border border-sky-200">
+                            SMTP送信可
+                          </span>
+                        ) : (
+                          <span className="px-2 py-0.5 text-[10px] font-medium rounded-md bg-slate-100 text-slate-500">
+                            SMTP未設定
+                          </span>
+                        )}
                         {srv.isDefault && (
                           <span className="px-2 py-0.5 text-[10px] font-bold rounded-md bg-emerald-50 text-emerald-700 border border-emerald-200">
                             既定
@@ -662,8 +674,11 @@ export const PersonalMailAdminSettings: React.FC<PersonalMailAdminSettingsProps>
                         </span>
                       </div>
                       {srv.smtpHost && (
-                        <div className="mt-0.5 text-[11px] text-slate-500 font-mono">
-                          送信(将来用SMTP): {srv.smtpHost}:{srv.smtpPort || 587} ({srv.smtpSecure ? 'SSL' : 'STARTTLS'})
+                        <div className="mt-0.5 text-xs text-slate-600 font-mono">
+                          送信(SMTP): {srv.smtpHost}:{srv.smtpPort || 587}{' '}
+                          <span className="font-sans text-[11px] text-slate-500">
+                            ({srv.smtpSecure ? 'SSL/TLS' : 'STARTTLS'}・POP同一ID/PW認証)
+                          </span>
                         </div>
                       )}
                       {srv.notes && (
@@ -1015,8 +1030,8 @@ export const PersonalMailAdminSettings: React.FC<PersonalMailAdminSettingsProps>
               </div>
 
               <div className="pt-3 border-t border-slate-100 space-y-3">
-                <div className="text-[11px] font-bold text-slate-500">
-                  送信サーバー設定（SMTP・将来の送信機能向け・任意）
+                <div className="text-[11px] font-bold text-slate-700">
+                  送信サーバー設定（SMTP・TERAPOからのメール送信に利用／POP3と同一ID・PWで認証）
                 </div>
                 <div className="grid grid-cols-3 gap-3">
                   <div className="col-span-2">

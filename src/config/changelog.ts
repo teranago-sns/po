@@ -18,6 +18,15 @@ export interface ChangelogEntry {
 
 export const APP_CHANGELOG: ChangelogEntry[] = [
   {
+    version: 'v2026.12.09 #9 (JST)',
+    dateTime: '2026-12-09 16:47 (JST)',
+    items: [
+      '個人メール画面にメール送信機能（新規作成・返信・全員に返信・転送、添付ファイル合計10MBまで、送信前確認ダイアログ）を追加しました。',
+      'POP3環境でもPCメールソフトや他端末へ送信控えを残せるよう「自分宛て自動BCC（初期ON・切替可）」と、端末内ローカルの「送信済み」「下書き」フォルダおよび署名設定を追加しました。',
+      '管理画面「個人メール連携」でSMTP送信設定のステータス表示とSMTP疎通テストに対応しました。',
+    ],
+  },
+  {
     version: 'v2026.12.09 #8 (JST)',
     dateTime: '2026-12-09 16:03 (JST)',
     items: [

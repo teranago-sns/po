@@ -8,19 +8,25 @@
  */
 
 import {
+  LocalMailDraftRecord,
   LocalPersonalMailMeta,
   LocalPersonalMailRecord,
+  LocalSentMailRecord,
   MailAddressInput,
   MailAddressItem,
   PersonalMailBodyPayload,
   PersonalMailFlagItem,
   PersonalMailHeaderPayload,
+  PersonalMailSendPreferences,
 } from '../types/personalMail';
 
 const DB_NAME = 'teranago_personal_mail_v1';
-const DB_VERSION = 1;
+const DB_VERSION = 2;
 const STORE_MESSAGES = 'messages';
 const STORE_META = 'meta';
+const STORE_SENT = 'sent_messages';
+const STORE_DRAFTS = 'drafts';
+const SEND_PREFS_STORAGE_PREFIX = 'teranago_personal_mail_send_prefs_v1_';
 
 function isIndexedDbSupported(): boolean {
   return typeof window !== 'undefined' && typeof window.indexedDB !== 'undefined';
@@ -47,6 +53,18 @@ function openMailDb(): Promise<IDBDatabase> {
       if (!db.objectStoreNames.contains(STORE_META)) {
         const metaStore = db.createObjectStore(STORE_META, { keyPath: 'key' });
         metaStore.createIndex('by_user', 'userId', { unique: false });
+      }
+
+      if (!db.objectStoreNames.contains(STORE_SENT)) {
+        const sentStore = db.createObjectStore(STORE_SENT, { keyPath: 'key' });
+        sentStore.createIndex('by_user', 'userId', { unique: false });
+        sentStore.createIndex('by_user_account', ['userId', 'accountId'], { unique: false });
+      }
+
+      if (!db.objectStoreNames.contains(STORE_DRAFTS)) {
+        const draftStore = db.createObjectStore(STORE_DRAFTS, { keyPath: 'key' });
+        draftStore.createIndex('by_user', 'userId', { unique: false });
+        draftStore.createIndex('by_user_account', ['userId', 'accountId'], { unique: false });
       }
     };
 
@@ -546,7 +564,220 @@ export async function applyServerMailFlags(
   return nextList;
 }
 
-/** 指定ユーザーのローカル保存メール・メタ情報をすべて完全消去 */
+/** 送信済み・下書きレコードの主キー生成 */
+export function buildLocalSubRecordKey(userId: string, accountId: string, id: string): string {
+  return `${String(userId)}::${String(accountId)}::${String(id)}`;
+}
+
+/** 指定ユーザー＆アカウントのローカル送信済み一覧を取得（新しい順） */
+export async function loadLocalSentMails(
+  userId: string,
+  accountId: string
+): Promise<LocalSentMailRecord[]> {
+  if (!isIndexedDbSupported() || !userId || !accountId) return [];
+  try {
+    const db = await openMailDb();
+    return await new Promise<LocalSentMailRecord[]>((resolve, reject) => {
+      const tx = db.transaction(STORE_SENT, 'readonly');
+      const store = tx.objectStore(STORE_SENT);
+      const index = store.index('by_user_account');
+      const req = index.getAll(IDBKeyRange.only([String(userId), String(accountId)]));
+      req.onsuccess = () => {
+        const items = Array.isArray(req.result) ? (req.result as LocalSentMailRecord[]) : [];
+        items.sort((a, b) => (b.timestamp || 0) - (a.timestamp || 0));
+        resolve(items);
+      };
+      req.onerror = () => reject(req.error);
+      tx.oncomplete = () => db.close();
+      tx.onabort = () => db.close();
+    });
+  } catch (err) {
+    console.warn('[PersonalMailDB] loadLocalSentMails failed:', err);
+    return [];
+  }
+}
+
+/** ローカル送信済みメールを1件保存 */
+export async function saveLocalSentMail(record: LocalSentMailRecord): Promise<void> {
+  if (!isIndexedDbSupported()) return;
+  try {
+    const db = await openMailDb();
+    await new Promise<void>((resolve, reject) => {
+      const tx = db.transaction(STORE_SENT, 'readwrite');
+      tx.objectStore(STORE_SENT).put(record);
+      tx.oncomplete = () => {
+        db.close();
+        resolve();
+      };
+      tx.onerror = () => {
+        db.close();
+        reject(tx.error);
+      };
+      tx.onabort = () => {
+        db.close();
+        resolve();
+      };
+    });
+  } catch (err) {
+    console.warn('[PersonalMailDB] saveLocalSentMail failed:', err);
+  }
+}
+
+/** ローカル送信済みメールを1件削除 */
+export async function deleteLocalSentMail(
+  userId: string,
+  accountId: string,
+  id: string
+): Promise<void> {
+  if (!isIndexedDbSupported()) return;
+  try {
+    const db = await openMailDb();
+    await new Promise<void>((resolve, reject) => {
+      const tx = db.transaction(STORE_SENT, 'readwrite');
+      tx.objectStore(STORE_SENT).delete(buildLocalSubRecordKey(userId, accountId, id));
+      tx.oncomplete = () => {
+        db.close();
+        resolve();
+      };
+      tx.onerror = () => {
+        db.close();
+        reject(tx.error);
+      };
+      tx.onabort = () => {
+        db.close();
+        resolve();
+      };
+    });
+  } catch (err) {
+    console.warn('[PersonalMailDB] deleteLocalSentMail failed:', err);
+  }
+}
+
+/** 指定ユーザー＆アカウントのローカル下書き一覧を取得（更新日時降順） */
+export async function loadLocalDrafts(
+  userId: string,
+  accountId: string
+): Promise<LocalMailDraftRecord[]> {
+  if (!isIndexedDbSupported() || !userId || !accountId) return [];
+  try {
+    const db = await openMailDb();
+    return await new Promise<LocalMailDraftRecord[]>((resolve, reject) => {
+      const tx = db.transaction(STORE_DRAFTS, 'readonly');
+      const store = tx.objectStore(STORE_DRAFTS);
+      const index = store.index('by_user_account');
+      const req = index.getAll(IDBKeyRange.only([String(userId), String(accountId)]));
+      req.onsuccess = () => {
+        const items = Array.isArray(req.result) ? (req.result as LocalMailDraftRecord[]) : [];
+        items.sort((a, b) => (b.timestamp || 0) - (a.timestamp || 0));
+        resolve(items);
+      };
+      req.onerror = () => reject(req.error);
+      tx.oncomplete = () => db.close();
+      tx.onabort = () => db.close();
+    });
+  } catch (err) {
+    console.warn('[PersonalMailDB] loadLocalDrafts failed:', err);
+    return [];
+  }
+}
+
+/** ローカル下書きを1件保存 */
+export async function saveLocalDraft(record: LocalMailDraftRecord): Promise<void> {
+  if (!isIndexedDbSupported()) return;
+  try {
+    const db = await openMailDb();
+    await new Promise<void>((resolve, reject) => {
+      const tx = db.transaction(STORE_DRAFTS, 'readwrite');
+      tx.objectStore(STORE_DRAFTS).put(record);
+      tx.oncomplete = () => {
+        db.close();
+        resolve();
+      };
+      tx.onerror = () => {
+        db.close();
+        reject(tx.error);
+      };
+      tx.onabort = () => {
+        db.close();
+        resolve();
+      };
+    });
+  } catch (err) {
+    console.warn('[PersonalMailDB] saveLocalDraft failed:', err);
+  }
+}
+
+/** ローカル下書きを1件削除 */
+export async function deleteLocalDraft(
+  userId: string,
+  accountId: string,
+  id: string
+): Promise<void> {
+  if (!isIndexedDbSupported()) return;
+  try {
+    const db = await openMailDb();
+    await new Promise<void>((resolve, reject) => {
+      const tx = db.transaction(STORE_DRAFTS, 'readwrite');
+      tx.objectStore(STORE_DRAFTS).delete(buildLocalSubRecordKey(userId, accountId, id));
+      tx.oncomplete = () => {
+        db.close();
+        resolve();
+      };
+      tx.onerror = () => {
+        db.close();
+        reject(tx.error);
+      };
+      tx.onabort = () => {
+        db.close();
+        resolve();
+      };
+    });
+  } catch (err) {
+    console.warn('[PersonalMailDB] deleteLocalDraft failed:', err);
+  }
+}
+
+/** 送信設定（署名・自動BCC既定値）をローカルストレージから取得（自動BCC初期値 ON） */
+export function loadMailSendPreferences(userId: string): PersonalMailSendPreferences {
+  const defaults: PersonalMailSendPreferences = {
+    signature: '',
+    autoBccSelfDefault: true,
+  };
+  if (typeof window === 'undefined' || !userId) return defaults;
+  try {
+    const raw = window.localStorage.getItem(`${SEND_PREFS_STORAGE_PREFIX}${String(userId)}`);
+    if (!raw) return defaults;
+    const parsed = JSON.parse(raw);
+    return {
+      signature: typeof parsed?.signature === 'string' ? parsed.signature : '',
+      autoBccSelfDefault:
+        typeof parsed?.autoBccSelfDefault === 'boolean' ? parsed.autoBccSelfDefault : true,
+    };
+  } catch {
+    return defaults;
+  }
+}
+
+/** 送信設定（署名・自動BCC既定値）をローカルストレージへ保存 */
+export function saveMailSendPreferences(
+  userId: string,
+  prefs: PersonalMailSendPreferences
+): void {
+  if (typeof window === 'undefined' || !userId) return;
+  try {
+    window.localStorage.setItem(
+      `${SEND_PREFS_STORAGE_PREFIX}${String(userId)}`,
+      JSON.stringify({
+        signature: prefs.signature || '',
+        autoBccSelfDefault: Boolean(prefs.autoBccSelfDefault),
+      })
+    );
+  } catch {
+    // quota / privacy mode ignore
+  }
+}
+
+/** 指定ユーザーのローカル保存メール・送信済み・下書き・メタ情報をすべて完全消去 */
 export async function clearLocalMailCacheForUser(userId: string): Promise<void> {
   if (!isIndexedDbSupported() || !userId) return;
   const uid = String(userId);
@@ -554,29 +785,25 @@ export async function clearLocalMailCacheForUser(userId: string): Promise<void> 
   try {
     const db = await openMailDb();
     await new Promise<void>((resolve, reject) => {
-      const tx = db.transaction([STORE_MESSAGES, STORE_META], 'readwrite');
+      const storeNames = [STORE_MESSAGES, STORE_META, STORE_SENT, STORE_DRAFTS].filter((name) =>
+        db.objectStoreNames.contains(name)
+      );
+      const tx = db.transaction(storeNames, 'readwrite');
 
-      const msgStore = tx.objectStore(STORE_MESSAGES);
-      const msgIndex = msgStore.index('by_user');
-      const msgCursorReq = msgIndex.openKeyCursor(IDBKeyRange.only(uid));
-      msgCursorReq.onsuccess = () => {
-        const cursor = msgCursorReq.result;
-        if (cursor) {
-          msgStore.delete(cursor.primaryKey);
-          cursor.continue();
+      for (const storeName of storeNames) {
+        const store = tx.objectStore(storeName);
+        if (store.indexNames.contains('by_user')) {
+          const idx = store.index('by_user');
+          const cursorReq = idx.openKeyCursor(IDBKeyRange.only(uid));
+          cursorReq.onsuccess = () => {
+            const cursor = cursorReq.result;
+            if (cursor) {
+              store.delete(cursor.primaryKey);
+              cursor.continue();
+            }
+          };
         }
-      };
-
-      const metaStore = tx.objectStore(STORE_META);
-      const metaIndex = metaStore.index('by_user');
-      const metaCursorReq = metaIndex.openKeyCursor(IDBKeyRange.only(uid));
-      metaCursorReq.onsuccess = () => {
-        const cursor = metaCursorReq.result;
-        if (cursor) {
-          metaStore.delete(cursor.primaryKey);
-          cursor.continue();
-        }
-      };
+      }
 
       tx.oncomplete = () => {
         db.close();
@@ -596,16 +823,20 @@ export async function clearLocalMailCacheForUser(userId: string): Promise<void> 
   }
 }
 
-/** 端末内の全個人メールキャッシュを完全消去（ログアウト時用） */
+/** 端末内の全個人メールキャッシュ（受信・送信済み・下書き）を完全消去（ログアウト時用） */
 export async function clearAllLocalMailCache(): Promise<void> {
   if (!isIndexedDbSupported()) return;
 
   try {
     const db = await openMailDb();
     await new Promise<void>((resolve, reject) => {
-      const tx = db.transaction([STORE_MESSAGES, STORE_META], 'readwrite');
-      tx.objectStore(STORE_MESSAGES).clear();
-      tx.objectStore(STORE_META).clear();
+      const storeNames = [STORE_MESSAGES, STORE_META, STORE_SENT, STORE_DRAFTS].filter((name) =>
+        db.objectStoreNames.contains(name)
+      );
+      const tx = db.transaction(storeNames, 'readwrite');
+      for (const storeName of storeNames) {
+        tx.objectStore(storeName).clear();
+      }
       tx.oncomplete = () => {
         db.close();
         resolve();

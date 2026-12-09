@@ -66,6 +66,10 @@ export interface PersonalMailMyAccount {
   mailUser: string;
   displayEmail: string;
   isEnabled: boolean;
+  /** サーバー設定にSMTP送信先が登録されているか（未返却時は未判定扱い） */
+  smtpConfigured?: boolean;
+  smtpHost?: string;
+  smtpPort?: number;
 }
 
 export interface PersonalMailStatusResponse {
@@ -179,3 +183,76 @@ export interface LocalPersonalMailMeta {
   lastServerTotalCount?: number;
   unloadedServerCount?: number;
 }
+
+/** 送信済みメールに記録する添付ファイルメタ情報（実体バイナリはローカルへ溜めない） */
+export interface LocalSentMailAttachmentMeta {
+  filename: string;
+  contentType: string;
+  size: number;
+}
+
+/** ブラウザ IndexedDB に保存されるローカル送信済みメール */
+export interface LocalSentMailRecord {
+  /** `${userId}::${accountId}::${id}` */
+  key: string;
+  id: string;
+  userId: string;
+  accountId: string;
+  /** SMTP サーバーから返却された Message-ID（自動BCC受信時の重複排除に使用） */
+  messageId?: string;
+  from: string;
+  to: string[];
+  cc: string[];
+  bcc: string[];
+  autoBccSelf: boolean;
+  subject: string;
+  textBody: string;
+  attachments: LocalSentMailAttachmentMeta[];
+  inReplyTo?: string;
+  references?: string;
+  sentAt: string;
+  timestamp: number;
+}
+
+export type MailComposeMode = 'new' | 'reply' | 'replyAll' | 'forward';
+
+/** ブラウザ IndexedDB に保存されるローカル下書き */
+export interface LocalMailDraftRecord {
+  /** `${userId}::${accountId}::${id}` */
+  key: string;
+  id: string;
+  userId: string;
+  accountId: string;
+  mode: MailComposeMode;
+  to: string;
+  cc: string;
+  bcc: string;
+  autoBccSelf: boolean;
+  subject: string;
+  textBody: string;
+  inReplyTo?: string;
+  references?: string;
+  updatedAt: string;
+  timestamp: number;
+}
+
+/** 作成モーダル起動時の初期値 */
+export interface MailComposeSeed {
+  draftId?: string;
+  mode: MailComposeMode;
+  to?: string;
+  cc?: string;
+  bcc?: string;
+  autoBccSelf?: boolean;
+  subject?: string;
+  textBody?: string;
+  inReplyTo?: string;
+  references?: string;
+}
+
+/** 個人メールの送信設定（署名・自動BCC既定値） */
+export interface PersonalMailSendPreferences {
+  signature: string;
+  autoBccSelfDefault: boolean;
+}
+
