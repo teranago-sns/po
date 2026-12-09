@@ -42,6 +42,13 @@ import { fetchOgpData } from '../../utils/ogp';
 import { uploadFile, resolveFileUrl } from '../../utils/fileUpload';
 import { FilePreviewModal } from '../FilePreviewModal';
 import { notifyProjectComment } from './projectNotifications';
+import {
+  getDoneColumn,
+  getEffectiveCardColumnId,
+  getFirstTodoColumn,
+  isCardEffectivelyCompleted,
+  normalizeBoardColumns,
+} from './projectColumnUtils';
 
 interface CardDetailModalProps {
   isOpen: boolean;
@@ -92,19 +99,31 @@ export const CardDetailModal: React.FC<CardDetailModalProps> = ({
   onShareCard,
   onCardPatched,
 }) => {
-  const defaultColumnId = useMemo(() => {
-    if (card?.columnId) return card.columnId;
-    if (initialColumnId) return initialColumnId;
-    const preferred =
-      board.columns.find(c => c.kind === (initialCardType === 'memo' ? 'memo' : 'todo')) ||
-      board.columns[0];
-    return preferred?.id || 'col-todo';
-  }, [card?.columnId, initialColumnId, initialCardType, board.columns]);
+  const normalizedColumns = useMemo(() => normalizeBoardColumns(board.columns), [board.columns]);
+  const doneColumn = useMemo(() => getDoneColumn({ columns: normalizedColumns }), [normalizedColumns]);
+  const firstTodoColumn = useMemo(() => getFirstTodoColumn({ columns: normalizedColumns }), [normalizedColumns]);
 
   const cardType: ProjectCardType = card?.cardType || initialCardType || 'task';
+
+  const defaultColumnId = useMemo(() => {
+    if (card?.columnId) {
+      return getEffectiveCardColumnId({ columns: normalizedColumns }, card);
+    }
+    if (initialColumnId) return initialColumnId;
+    const preferred =
+      normalizedColumns.find(c => c.kind === (initialCardType === 'memo' ? 'memo' : 'todo')) ||
+      normalizedColumns[0];
+    return preferred?.id || 'col-todo';
+  }, [card, initialColumnId, initialCardType, normalizedColumns]);
+
   const [title, setTitle] = useState(card?.title || '');
   const [description, setDescription] = useState(card?.description || '');
   const [columnId, setColumnId] = useState(defaultColumnId);
+  const lastActiveColumnIdRef = useRef<string>(
+    card?.columnId && card.columnId !== doneColumn?.id
+      ? card.columnId
+      : firstTodoColumn?.id || defaultColumnId
+  );
   const [priority, setPriority] = useState<ProjectCardPriority>(card?.priority || 'none');
   const [dueDate, setDueDate] = useState(card?.dueDate || '');
   const [startDate] = useState(card?.startDate || '');
@@ -155,7 +174,11 @@ export const CardDetailModal: React.FC<CardDetailModalProps> = ({
   const commentFileInputRef = useRef<HTMLInputElement>(null);
 
   const [isPinned, setIsPinned] = useState(Boolean(card?.isPinned));
-  const [isCompleted, setIsCompleted] = useState(Boolean(card?.isCompleted));
+  const [isCompleted, setIsCompleted] = useState(() =>
+    card
+      ? isCardEffectivelyCompleted({ columns: normalizedColumns }, card)
+      : Boolean(cardType === 'task' && doneColumn && defaultColumnId === doneColumn.id)
+  );
   const [showAssigneePicker, setShowAssigneePicker] = useState(false);
   const [isSaving, setIsSaving] = useState(false);
   const [confirmDelete, setConfirmDelete] = useState(false);
@@ -175,21 +198,21 @@ export const CardDetailModal: React.FC<CardDetailModalProps> = ({
   }, [board, allUsers, currentUser]);
 
   const memoColumns = useMemo(
-    () => board.columns.filter(c => c.kind === 'memo'),
-    [board.columns]
+    () => normalizedColumns.filter(c => c.kind === 'memo'),
+    [normalizedColumns]
   );
 
   const taskColumns = useMemo(
-    () => board.columns.filter(c => c.kind !== 'memo'),
-    [board.columns]
+    () => normalizedColumns.filter(c => c.kind !== 'memo'),
+    [normalizedColumns]
   );
 
   const availableColumns = useMemo(() => {
     const list = cardType === 'memo' ? memoColumns : taskColumns;
     if (list.length > 0) return list;
-    const currentCol = board.columns.find(c => c.id === columnId);
+    const currentCol = normalizedColumns.find(c => c.id === columnId);
     return currentCol ? [currentCol] : [];
-  }, [cardType, memoColumns, taskColumns, board.columns, columnId]);
+  }, [cardType, memoColumns, taskColumns, normalizedColumns, columnId]);
 
   if (!isOpen) return null;
 
@@ -386,10 +409,20 @@ export const CardDetailModal: React.FC<CardDetailModalProps> = ({
     setErrorMsg(null);
     setIsSaving(true);
     try {
+      const finalIsCompleted = cardType === 'memo' ? false : isCompleted;
+      const finalColumnId =
+        cardType === 'memo'
+          ? columnId
+          : finalIsCompleted
+          ? doneColumn?.id || columnId
+          : doneColumn && columnId === doneColumn.id
+          ? lastActiveColumnIdRef.current || firstTodoColumn?.id || columnId
+          : columnId;
+
       await onSave({
         id: card?.id,
         projectId: board.id,
-        columnId,
+        columnId: finalColumnId,
         cardType,
         title: trimmedTitle,
         description,
@@ -408,8 +441,9 @@ export const CardDetailModal: React.FC<CardDetailModalProps> = ({
         checklist,
         comments,
         isPinned,
-        isCompleted: cardType === 'memo' ? false : isCompleted,
-        syncColumn: false,
+        isCompleted: finalIsCompleted,
+        completedBy: finalIsCompleted ? currentUser.id : null,
+        syncColumn: cardType !== 'memo',
       } as any);
       onClose();
     } catch (err: any) {
@@ -478,7 +512,24 @@ export const CardDetailModal: React.FC<CardDetailModalProps> = ({
               {cardType === 'task' && (
                 <button
                   type="button"
-                  onClick={() => setIsCompleted(prev => !prev)}
+                  onClick={() => {
+                    const nextCompleted = !isCompleted;
+                    setIsCompleted(nextCompleted);
+                    if (nextCompleted) {
+                      if (doneColumn) {
+                        if (columnId !== doneColumn.id) {
+                          lastActiveColumnIdRef.current = columnId;
+                        }
+                        setColumnId(doneColumn.id);
+                      }
+                    } else if (doneColumn && columnId === doneColumn.id) {
+                      const restoreId =
+                        taskColumns.some(c => c.id === lastActiveColumnIdRef.current && c.kind !== 'done')
+                          ? lastActiveColumnIdRef.current
+                          : firstTodoColumn?.id;
+                      if (restoreId) setColumnId(restoreId);
+                    }
+                  }}
                   className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border text-xs font-medium transition-colors cursor-pointer whitespace-nowrap ${
                     isCompleted
                       ? 'border-emerald-500 bg-emerald-50 text-emerald-700'
@@ -553,8 +604,15 @@ export const CardDetailModal: React.FC<CardDetailModalProps> = ({
                   onChange={e => {
                     const nextColId = e.target.value;
                     setColumnId(nextColId);
-                    const col = board.columns.find(c => c.id === nextColId);
-                    if (cardType === 'task' && col?.kind === 'done') setIsCompleted(true);
+                    if (cardType === 'task') {
+                      const col = normalizedColumns.find(c => c.id === nextColId);
+                      if (col?.kind === 'done') {
+                        setIsCompleted(true);
+                      } else {
+                        lastActiveColumnIdRef.current = nextColId;
+                        setIsCompleted(false);
+                      }
+                    }
                   }}
                   className="w-full px-2.5 py-1.5 text-xs border border-slate-300 rounded-lg bg-white text-slate-800"
                 >

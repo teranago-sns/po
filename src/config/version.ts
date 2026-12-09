@@ -4,10 +4,10 @@
  * その日の何番目のバージョンかを示すデイリー番号 (#1, #2, ...) を更新してください。
  */
 export const APP_VERSION = {
-  version: '2026.12.09.1',
+  version: '2026.12.09.3',
   date: '2026-12-09',
-  releaseNumber: 1,
+  releaseNumber: 3,
   timeZone: 'Asia/Tokyo (JST)',
-  display: 'v2026.12.09 #1 (JST)',
-  description: '予定取得APIのタイムアウト短縮・形式異常検知・突然の0件レスポンス再確認ガードを追加し、カレンダーとマイページに初回読み込み中表示を実装'
+  display: 'v2026.12.09 #3 (JST)',
+  description: '個人メール閲覧機能（POP3読み取り専用・端末IndexedDB保存・管理画面でのサーバー/メンバー一括割り当て・タスク化/予定登録連携）を追加'
 } as const;

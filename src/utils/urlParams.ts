@@ -64,6 +64,7 @@ export function normalizeTab(tabStr?: string | null): AppTab | undefined {
   if (['workflow', 'ringi', 'shinsei', 'approval', 'ワークフロー', '稟議', '申請'].includes(lower)) return 'workflow';
   if (['daily_report', 'daily-report', 'report', 'nippo', '日報'].includes(lower)) return 'daily_report';
   if (['memo', 'message', 'denon', '伝言', '伝言メモ'].includes(lower)) return 'memo';
+  if (['mail', 'email', 'webmail', 'inbox', 'メール'].includes(lower)) return 'mail';
   if (['board', 'bulletin', 'keijiban', 'topics', '掲示板'].includes(lower)) return 'board';
   if (['chat', 'talk', 'message_room', 'チャット'].includes(lower)) return 'chat';
   if (['timeline', 'sns', 'posts', 'post', 'タイムライン'].includes(lower)) return 'timeline';

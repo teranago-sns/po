@@ -48,6 +48,13 @@ import { notifyProjectAssignees } from './projectNotifications';
 import { ProjectListView } from './ProjectListView';
 import { MyTasksView } from './MyTasksView';
 import { markProjectCardAsRead } from '../../utils/notifications';
+import {
+  getDoneColumn,
+  getFirstTodoColumn,
+  isCardEffectivelyCompleted,
+  normalizeBoard,
+  normalizeBoardColumns,
+} from './projectColumnUtils';
 
 interface ProjectManagementProps {
   currentUser: User;
@@ -105,6 +112,8 @@ export const ProjectManagement: React.FC<ProjectManagementProps> = ({
 
   // 完了カードの折り畳み管理（デフォルトは折り畳み = false）
   const [expandedDoneCols, setExpandedDoneCols] = useState<Record<string, boolean>>({});
+  // ワンクリック完了→解除時に元の進行列へ戻せるよう直前の進行列IDを記憶
+  const prevTodoColByCardRef = useRef<Record<string, string>>({});
   const [draggingCardId, setDraggingCardId] = useState<string | null>(null);
   const [dragOverColId, setDragOverColId] = useState<string | null>(null);
 
@@ -248,7 +257,9 @@ export const ProjectManagement: React.FC<ProjectManagementProps> = ({
         throw new Error(`プロジェクトデータの取得に失敗しました (${res.status})`);
       }
       const data = await res.json();
-      const loadedBoards: ProjectBoard[] = Array.isArray(data.boards) ? data.boards : [];
+      const loadedBoards: ProjectBoard[] = Array.isArray(data.boards)
+        ? data.boards.map(normalizeBoard)
+        : [];
       const loadedCards: ProjectCard[] = Array.isArray(data.cards) ? data.cards : [];
 
       setBoards(loadedBoards);
@@ -430,30 +441,31 @@ export const ProjectManagement: React.FC<ProjectManagementProps> = ({
         c.projectId === activeBoard.id &&
         !c.isArchived &&
         c.cardType !== 'memo' &&
-        (todoColIdSet.size === 0 || todoColIdSet.has(c.columnId))
+        (todoColIdSet.size === 0 || todoColIdSet.has(c.columnId) || c.isCompleted)
     );
     const scoped = onlyMyTodo
       ? baseTodos.filter(c => isTodoAssignedToMe(c, activeBoard))
       : baseTodos;
     return {
-      active: scoped.filter(c => !c.isCompleted).length,
-      completed: scoped.filter(c => c.isCompleted).length,
+      active: scoped.filter(c => !isCardEffectivelyCompleted(activeBoard, c)).length,
+      completed: scoped.filter(c => isCardEffectivelyCompleted(activeBoard, c)).length,
     };
   }, [cards, activeBoard, todoColumns, onlyMyTodo, isTodoAssignedToMe]);
 
   // ボードごとの統計リアルタイム再計算
   const liveStatsForBoard = useCallback(
     (boardId: string): ProjectBoardCountStats => {
+      const targetBoard = boards.find(b => b.id === boardId);
       const list = cards.filter(c => c.projectId === boardId && !c.isArchived);
       if (list.length === 0 && countsByBoard[boardId]) return countsByBoard[boardId];
       return {
         total: list.length,
-        activeTasks: list.filter(c => c.cardType !== 'memo' && !c.isCompleted).length,
-        completedTasks: list.filter(c => c.cardType !== 'memo' && c.isCompleted).length,
+        activeTasks: list.filter(c => c.cardType !== 'memo' && !isCardEffectivelyCompleted(targetBoard, c)).length,
+        completedTasks: list.filter(c => c.cardType !== 'memo' && isCardEffectivelyCompleted(targetBoard, c)).length,
         memos: list.filter(c => c.cardType === 'memo').length,
       };
     },
-    [cards, countsByBoard]
+    [boards, cards, countsByBoard]
   );
 
   // ボード作成・編集
@@ -476,7 +488,7 @@ export const ProjectManagement: React.FC<ProjectManagementProps> = ({
       throw new Error(errData.error || 'ボードの保存に失敗しました');
     }
     const data = await res.json();
-    const saved: ProjectBoard = data.board;
+    const saved: ProjectBoard = normalizeBoard(data.board);
     setBoards(prev => {
       const exists = prev.some(b => b.id === saved.id);
       return exists ? prev.map(b => (b.id === saved.id ? saved : b)) : [...prev, saved];
@@ -502,10 +514,7 @@ export const ProjectManagement: React.FC<ProjectManagementProps> = ({
         color: 'amber',
         sortOrder: existingMemos.length + i + 1,
       }));
-      const nextColumns = [...existingMemos, ...added, ...existingTodos].map((c, idx) => ({
-        ...c,
-        sortOrder: idx + 1,
-      }));
+      const nextColumns = normalizeBoardColumns([...existingMemos, ...added, ...existingTodos]);
 
       const res = await fetch(`${API_BASE_URL}/projects/boards/${encodeURIComponent(activeBoard.id)}`, {
         method: 'PUT',
@@ -516,7 +525,7 @@ export const ProjectManagement: React.FC<ProjectManagementProps> = ({
         throw new Error('資料カテゴリの追加に失敗しました');
       }
       const data = await res.json();
-      const saved: ProjectBoard = data.board;
+      const saved: ProjectBoard = normalizeBoard(data.board);
       setBoards(prev => prev.map(b => (b.id === saved.id ? saved : b)));
       setNewMemoCatTitle('');
       setIsAddingMemoCat(false);
@@ -734,38 +743,97 @@ export const ProjectManagement: React.FC<ProjectManagementProps> = ({
     showToast('カードを削除しました');
   };
 
-  // ワンクリック完了トグル
+  // ワンクリック完了トグル（案A: 完了列へ移動 ⇔ 元の進行列へ復帰を完全同期）
   const handleToggleComplete = async (card: ProjectCard, e: React.MouseEvent) => {
     e.stopPropagation();
     if (card.cardType === 'memo') return;
-    const nextCompleted = !card.isCompleted;
+
+    const targetBoard = boards.find(b => b.id === card.projectId) || activeBoard;
+    const doneCol = getDoneColumn(targetBoard);
+    const firstTodoCol = getFirstTodoColumn(targetBoard);
+    const currentlyCompleted = isCardEffectivelyCompleted(targetBoard, card);
+    const nextCompleted = !currentlyCompleted;
+
+    let targetColumnId = card.columnId;
+    if (nextCompleted) {
+      if (doneCol) {
+        if (card.columnId !== doneCol.id) {
+          prevTodoColByCardRef.current[card.id] = card.columnId;
+        }
+        targetColumnId = doneCol.id;
+      }
+    } else {
+      const rememberedColId = prevTodoColByCardRef.current[card.id];
+      const hasRemembered = Boolean(
+        rememberedColId &&
+          targetBoard?.columns.some(c => c.id === rememberedColId && c.kind === 'todo')
+      );
+      if (doneCol && card.columnId === doneCol.id) {
+        targetColumnId = hasRemembered
+          ? rememberedColId
+          : firstTodoCol?.id || card.columnId;
+      } else if (!targetBoard?.columns.some(c => c.id === card.columnId && c.kind === 'todo') && firstTodoCol) {
+        targetColumnId = firstTodoCol.id;
+      }
+    }
+
+    const prevSnapshot = card;
+    const optimisticCompletedAt = nextCompleted ? new Date().toISOString() : undefined;
+
+    // 楽観的更新（ボタン押下直後に完了列⇔進行列と完了状態を同時反映）
+    setCards(prev =>
+      prev.map(c =>
+        c.id === card.id
+          ? {
+              ...c,
+              isCompleted: nextCompleted,
+              columnId: targetColumnId,
+              completedAt: optimisticCompletedAt,
+              completedBy: nextCompleted ? currentUser.id : undefined,
+            }
+          : c
+      )
+    );
+
     try {
       const res = await fetch(`${API_BASE_URL}/projects/cards/${encodeURIComponent(card.id)}`, {
         method: 'PATCH',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           isCompleted: nextCompleted,
-          completedBy: currentUser.id,
+          columnId: targetColumnId,
+          completedBy: nextCompleted ? currentUser.id : null,
           updatedBy: currentUser.id,
           syncColumn: true,
         }),
       });
       if (!res.ok) throw new Error();
       const data = await res.json();
-      setCards(prev => prev.map(c => (c.id === card.id ? data.card : c)));
+      const updatedCard: ProjectCard = {
+        ...data.card,
+        isCompleted: nextCompleted,
+        columnId:
+          nextCompleted && doneCol
+            ? doneCol.id
+            : !nextCompleted && doneCol && data.card?.columnId === doneCol.id
+            ? targetColumnId
+            : data.card?.columnId || targetColumnId,
+      };
+      setCards(prev => prev.map(c => (c.id === card.id ? updatedCard : c)));
       if (nextCompleted && currentUser?.id) {
         markProjectCardAsRead(currentUser.id, String(card.id));
       }
       window.dispatchEvent(new Event('projects_updated'));
     } catch {
+      setCards(prev => prev.map(c => (c.id === card.id ? prevSnapshot : c)));
       showToast('完了状態の更新に失敗しました');
     }
   };
 
-  // ドラッグ＆ドロップまたはボタンでの列移動（資料⇔Todo間の相互移動は不可）
+  // ドラッグ＆ドロップ・リスト選択・右矢印ボタンでの列移動（案A: 完了列移動⇔完了フラグを完全同期）
   const handleMoveCardToColumn = async (card: ProjectCard, targetColumnId: string) => {
     const targetBoard = boards.find(b => b.id === card.projectId) || activeBoard;
-    if (!targetBoard || card.columnId === targetColumnId) return;
+    if (!targetBoard) return;
     const targetCol = targetBoard.columns.find(c => c.id === targetColumnId);
     if (!targetCol) return;
 
@@ -776,12 +844,16 @@ export const ProjectManagement: React.FC<ProjectManagementProps> = ({
       return;
     }
 
-    const nextCompleted =
-      isCardMemo
-        ? false
-        : targetCol.kind === 'done'
-        ? true
-        : false;
+    const nextCompleted = isCardMemo ? false : targetCol.kind === 'done';
+    const currentCompleted = isCardEffectivelyCompleted(targetBoard, card);
+    if (card.columnId === targetColumnId && currentCompleted === nextCompleted) return;
+
+    const doneCol = getDoneColumn(targetBoard);
+    if (!isCardMemo && nextCompleted && doneCol && card.columnId !== doneCol.id) {
+      prevTodoColByCardRef.current[card.id] = card.columnId;
+    }
+
+    const prevSnapshot = card;
 
     // 楽観的更新
     setCards(prev =>
@@ -791,6 +863,8 @@ export const ProjectManagement: React.FC<ProjectManagementProps> = ({
               ...c,
               columnId: targetColumnId,
               isCompleted: nextCompleted,
+              completedAt: nextCompleted ? c.completedAt || new Date().toISOString() : undefined,
+              completedBy: nextCompleted ? currentUser.id : undefined,
             }
           : c
       )
@@ -802,13 +876,28 @@ export const ProjectManagement: React.FC<ProjectManagementProps> = ({
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           columnId: targetColumnId,
+          isCompleted: nextCompleted,
+          completedBy: nextCompleted ? currentUser.id : null,
           updatedBy: currentUser.id,
+          syncColumn: !isCardMemo,
         }),
       });
       if (!res.ok) throw new Error();
       const data = await res.json();
-      setCards(prev => prev.map(c => (c.id === card.id ? data.card : c)));
+      const updatedCard: ProjectCard = {
+        ...data.card,
+        columnId: targetColumnId,
+        isCompleted: nextCompleted,
+      };
+      setCards(prev => prev.map(c => (c.id === card.id ? updatedCard : c)));
+      if (!isCardMemo) {
+        if (nextCompleted && currentUser?.id) {
+          markProjectCardAsRead(currentUser.id, String(card.id));
+        }
+        window.dispatchEvent(new Event('projects_updated'));
+      }
     } catch {
+      setCards(prev => prev.map(c => (c.id === card.id ? prevSnapshot : c)));
       fetchBoardsAndCards();
     }
   };
@@ -910,10 +999,11 @@ export const ProjectManagement: React.FC<ProjectManagementProps> = ({
     card: ProjectCard,
     options?: { nextCol?: ProjectBoardColumn; hideNextArrow?: boolean }
   ) => {
+    const isCompleted = isCardEffectivelyCompleted(activeBoard, card);
     const checkTotal = (card.checklist || []).length;
     const checkDone = (card.checklist || []).filter(c => c.done).length;
-    const isOverdue = Boolean(!card.isCompleted && card.cardType !== 'memo' && card.dueDate && card.dueDate < todayStr);
-    const isTodayDue = Boolean(!card.isCompleted && card.cardType !== 'memo' && card.dueDate && card.dueDate === todayStr);
+    const isOverdue = Boolean(!isCompleted && card.cardType !== 'memo' && card.dueDate && card.dueDate < todayStr);
+    const isTodayDue = Boolean(!isCompleted && card.cardType !== 'memo' && card.dueDate && card.dueDate === todayStr);
     const nextCol = !options?.hideNextArrow && card.cardType !== 'memo' ? options?.nextCol : undefined;
 
     return (
@@ -932,7 +1022,7 @@ export const ProjectManagement: React.FC<ProjectManagementProps> = ({
         className={`group rounded-lg border bg-white p-3 transition-colors cursor-pointer ${
           draggingCardId === card.id
             ? 'opacity-50 border-indigo-400'
-            : card.isCompleted
+            : isCompleted
             ? 'border-slate-200/80 bg-slate-50/70 opacity-85 hover:opacity-100'
             : 'border-slate-200 hover:border-indigo-300 shadow-2xs'
         }`}
@@ -944,10 +1034,10 @@ export const ProjectManagement: React.FC<ProjectManagementProps> = ({
             <button
               type="button"
               onClick={e => handleToggleComplete(card, e)}
-              title={card.isCompleted ? '未完了に戻す' : '完了にする'}
+              title={isCompleted ? '未完了に戻す' : '完了にする'}
               className="mt-0.5 text-slate-400 hover:text-emerald-600 cursor-pointer shrink-0 transition-colors"
             >
-              {card.isCompleted ? (
+              {isCompleted ? (
                 <CheckCircle2 className="w-4 h-4 text-emerald-600" />
               ) : (
                 <Circle className="w-4 h-4" />
@@ -959,7 +1049,7 @@ export const ProjectManagement: React.FC<ProjectManagementProps> = ({
             <div className="flex items-start justify-between gap-1.5">
               <div
                 className={`text-sm font-medium leading-snug break-words ${
-                  card.isCompleted ? 'line-through text-slate-400' : 'text-slate-900'
+                  isCompleted ? 'line-through text-slate-400' : 'text-slate-900'
                 }`}
               >
                 {card.title}
@@ -1043,7 +1133,7 @@ export const ProjectManagement: React.FC<ProjectManagementProps> = ({
             </div>
 
             {/* 担当者アバター ＋ 次の列へ移動アクション（資料カテゴリは担当者なしのため非表示） */}
-            {card.cardType !== 'memo' && ((card.assigneeIds || []).length > 0 || (nextCol && !card.isCompleted)) && (
+            {card.cardType !== 'memo' && ((card.assigneeIds || []).length > 0 || (nextCol && !isCompleted)) && (
               <div className="mt-2 flex items-center justify-between gap-2">
                 <div className="flex -space-x-1.5 overflow-hidden">
                   {(card.assigneeIds || []).slice(0, 4).map(uid => {
@@ -1062,7 +1152,7 @@ export const ProjectManagement: React.FC<ProjectManagementProps> = ({
                   })}
                 </div>
 
-                {nextCol && !card.isCompleted && (
+                {nextCol && !isCompleted && (
                   <button
                     type="button"
                     onClick={e => {
@@ -1879,59 +1969,70 @@ export const ProjectManagement: React.FC<ProjectManagementProps> = ({
                         }}
                       >
                         {todoColumns.map((col, colIndex) => {
-                          const colCards = visibleTodoCards.filter(c => c.columnId === col.id);
-                            const isDoneColumn = col.kind === 'done';
-                            const activeCardsInCol = isDoneColumn
-                              ? []
-                              : colCards.filter(c => !c.isCompleted || c.cardType === 'memo');
-                            const completedCardsInCol = isDoneColumn
-                              ? colCards
-                              : colCards.filter(c => c.isCompleted && c.cardType !== 'memo');
-                            const isDoneExpanded = Boolean(expandedDoneCols[col.id]);
-                            const isDropTarget = dragOverColId === col.id;
-                            const nextCol = todoColumns[colIndex + 1];
+                          const isDoneColumn = col.kind === 'done';
+                          // 案A: 完了済みタスクはすべて右端の固定完了列へ一元集約し、進行列には未完了のみを表示
+                          const activeCardsInCol = isDoneColumn
+                            ? []
+                            : visibleTodoCards.filter(
+                                c => c.columnId === col.id && !isCardEffectivelyCompleted(activeBoard, c)
+                              );
+                          const completedCardsInCol = isDoneColumn
+                            ? visibleTodoCards.filter(c => isCardEffectivelyCompleted(activeBoard, c))
+                            : [];
+                          const colCount = isDoneColumn ? completedCardsInCol.length : activeCardsInCol.length;
+                          const isDoneExpanded = Boolean(expandedDoneCols[col.id]);
+                          const isDropTarget = dragOverColId === col.id;
+                          const nextCol = todoColumns[colIndex + 1];
 
-                            return (
-                              <div
-                                key={col.id}
-                                onDragOver={e => {
-                                  const dragged = draggingCardId
-                                    ? cards.find(c => c.id === draggingCardId)
-                                    : undefined;
-                                  if (!dragged || dragged.cardType === 'memo') return;
-                                  e.preventDefault();
-                                  if (dragOverColId !== col.id) setDragOverColId(col.id);
-                                }}
-                                onDragLeave={() => {
-                                  if (dragOverColId === col.id) setDragOverColId(null);
-                                }}
-                                onDrop={e => {
-                                  e.preventDefault();
-                                  setDragOverColId(null);
-                                  if (draggingCardId) {
-                                    const dragged = cards.find(c => c.id === draggingCardId);
-                                    if (dragged && dragged.cardType !== 'memo') {
-                                      handleMoveCardToColumn(dragged, col.id);
-                                    }
-                                    setDraggingCardId(null);
+                          return (
+                            <div
+                              key={col.id}
+                              onDragOver={e => {
+                                const dragged = draggingCardId
+                                  ? cards.find(c => c.id === draggingCardId)
+                                  : undefined;
+                                if (!dragged || dragged.cardType === 'memo') return;
+                                e.preventDefault();
+                                if (dragOverColId !== col.id) setDragOverColId(col.id);
+                              }}
+                              onDragLeave={() => {
+                                if (dragOverColId === col.id) setDragOverColId(null);
+                              }}
+                              onDrop={e => {
+                                e.preventDefault();
+                                setDragOverColId(null);
+                                if (draggingCardId) {
+                                  const dragged = cards.find(c => c.id === draggingCardId);
+                                  if (dragged && dragged.cardType !== 'memo') {
+                                    handleMoveCardToColumn(dragged, col.id);
                                   }
-                                }}
-                                className={`min-w-0 rounded-xl border p-2.5 sm:p-3 transition-colors ${
-                                  isDropTarget
-                                    ? 'border-indigo-400 bg-indigo-50/40'
-                                    : 'border-slate-200 bg-slate-50/70'
-                                }`}
-                              >
-                                {/* 列ヘッダー */}
-                                <div className="flex items-center justify-between gap-2 mb-2.5">
-                                  <div className="flex items-center gap-2 min-w-0">
-                                    <h4 className="text-xs font-bold text-slate-800 truncate">
-                                      {col.title}
-                                    </h4>
-                                    <span className="text-[11px] font-medium text-slate-400 tabular-nums shrink-0">
-                                      {colCards.length}
-                                    </span>
-                                  </div>
+                                  setDraggingCardId(null);
+                                }
+                              }}
+                              className={`min-w-0 rounded-xl border p-2.5 sm:p-3 transition-colors ${
+                                isDropTarget
+                                  ? isDoneColumn
+                                    ? 'border-emerald-400 bg-emerald-50/50'
+                                    : 'border-indigo-400 bg-indigo-50/40'
+                                  : isDoneColumn
+                                  ? 'border-emerald-200/80 bg-emerald-50/25'
+                                  : 'border-slate-200 bg-slate-50/70'
+                              }`}
+                            >
+                              {/* 列ヘッダー */}
+                              <div className="flex items-center justify-between gap-2 mb-2.5">
+                                <div className="flex items-center gap-1.5 min-w-0">
+                                  {isDoneColumn && (
+                                    <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600 shrink-0" />
+                                  )}
+                                  <h4 className="text-xs font-bold text-slate-800 truncate">
+                                    {col.title}
+                                  </h4>
+                                  <span className="text-[11px] font-medium text-slate-400 tabular-nums shrink-0">
+                                    {colCount}
+                                  </span>
+                                </div>
+                                {!isDoneColumn && (
                                   <button
                                     type="button"
                                     onClick={() => {
@@ -1945,89 +2046,90 @@ export const ProjectManagement: React.FC<ProjectManagementProps> = ({
                                   >
                                     <Plus className="w-3.5 h-3.5" />
                                   </button>
-                                </div>
-
-                                {/* クイック1行入力 */}
-                                {!isDoneColumn && (
-                                  <div className="mb-2.5">
-                                    <input
-                                      type="text"
-                                      value={quickDraftByCol[col.id] || ''}
-                                      onChange={e =>
-                                        setQuickDraftByCol(prev => ({ ...prev, [col.id]: e.target.value }))
-                                      }
-                                      onKeyDown={e => {
-                                        if (e.key === 'Enter' && !e.nativeEvent.isComposing) {
-                                          e.preventDefault();
-                                          handleQuickCreateCard(col);
-                                        }
-                                      }}
-                                      disabled={creatingColId === col.id}
-                                      placeholder="＋ タスクを入力してEnter"
-                                      className="w-full px-2.5 py-1.5 text-xs bg-white border border-slate-200 rounded-lg placeholder:text-slate-400 focus:outline-none focus:border-indigo-400"
-                                    />
-                                  </div>
                                 )}
+                              </div>
 
-                                {/* 未完了カード一覧 */}
-                                {!isDoneColumn && (
-                                  <div className="space-y-2">
-                                    {activeCardsInCol.map(c => renderCardItem(c, { nextCol }))}
-                                      {activeCardsInCol.length === 0 && completedCardsInCol.length === 0 && (
-                                        <div className="py-5 text-center text-[11px] text-slate-400">
-                                          {onlyMyTodo ? '自分の担当タスクはありません' : 'タスクはありません'}
-                                        </div>
-                                      )}
-                                    </div>
-                                  )}
+                              {/* クイック1行入力 */}
+                              {!isDoneColumn && (
+                                <div className="mb-2.5">
+                                  <input
+                                    type="text"
+                                    value={quickDraftByCol[col.id] || ''}
+                                    onChange={e =>
+                                      setQuickDraftByCol(prev => ({ ...prev, [col.id]: e.target.value }))
+                                    }
+                                    onKeyDown={e => {
+                                      if (e.key === 'Enter' && !e.nativeEvent.isComposing) {
+                                        e.preventDefault();
+                                        handleQuickCreateCard(col);
+                                      }
+                                    }}
+                                    disabled={creatingColId === col.id}
+                                    placeholder="＋ タスクを入力してEnter"
+                                    className="w-full px-2.5 py-1.5 text-xs bg-white border border-slate-200 rounded-lg placeholder:text-slate-400 focus:outline-none focus:border-indigo-400"
+                                  />
+                                </div>
+                              )}
 
-                                  {/* 完了カードの折り畳みセクション */}
-                                  {completedCardsInCol.length > 0 && (
-                                    <div className={!isDoneColumn && activeCardsInCol.length > 0 ? 'mt-3 pt-2 border-t border-slate-200/80' : ''}>
-                                      <button
-                                        type="button"
-                                        onClick={() =>
-                                          setExpandedDoneCols(prev => ({
-                                            ...prev,
-                                            [col.id]: !prev[col.id],
-                                          }))
-                                        }
-                                        className="w-full flex items-center justify-between px-2.5 py-2 rounded-lg bg-white/80 hover:bg-white border border-slate-200 text-xs font-medium text-slate-600 transition-colors cursor-pointer"
-                                      >
-                                        <span className="inline-flex items-center gap-1.5 min-w-0">
-                                          {isDoneExpanded ? (
-                                            <ChevronDown className="w-3.5 h-3.5 text-slate-400 shrink-0" />
-                                          ) : (
-                                            <ChevronRight className="w-3.5 h-3.5 text-slate-400 shrink-0" />
-                                          )}
-                                          <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600 shrink-0" />
-                                          <span className="truncate">
-                                            {isDoneExpanded
-                                              ? '完了済みを折り畳む'
-                                              : `完了済み (${completedCardsInCol.length}件) を表示`}
-                                          </span>
-                                        </span>
-                                        <span className="text-[11px] text-slate-400 tabular-nums shrink-0">
-                                          {completedCardsInCol.length}
-                                        </span>
-                                      </button>
-
-                                      {isDoneExpanded && (
-                                        <div className="mt-2 space-y-2">
-                                          {completedCardsInCol.map(c => renderCardItem(c, { nextCol }))}
-                                        </div>
-                                      )}
-                                    </div>
-                                  )}
-
-                                  {isDoneColumn && completedCardsInCol.length === 0 && (
+                              {/* 未完了カード一覧 */}
+                              {!isDoneColumn && (
+                                <div className="space-y-2">
+                                  {activeCardsInCol.map(c => renderCardItem(c, { nextCol }))}
+                                  {activeCardsInCol.length === 0 && (
                                     <div className="py-5 text-center text-[11px] text-slate-400">
-                                      {onlyMyTodo ? '自分の完了カードはありません' : '完了カードはありません'}
+                                      {onlyMyTodo ? '自分の担当タスクはありません' : 'タスクはありません'}
                                     </div>
                                   )}
                                 </div>
-                              );
-                            })}
+                              )}
+
+                              {/* 完了列の折り畳みセクション */}
+                              {isDoneColumn && completedCardsInCol.length > 0 && (
+                                <div>
+                                  <button
+                                    type="button"
+                                    onClick={() =>
+                                      setExpandedDoneCols(prev => ({
+                                        ...prev,
+                                        [col.id]: !prev[col.id],
+                                      }))
+                                    }
+                                    className="w-full flex items-center justify-between px-2.5 py-2 rounded-lg bg-white/90 hover:bg-white border border-emerald-200/80 text-xs font-medium text-slate-700 transition-colors cursor-pointer"
+                                  >
+                                    <span className="inline-flex items-center gap-1.5 min-w-0">
+                                      {isDoneExpanded ? (
+                                        <ChevronDown className="w-3.5 h-3.5 text-slate-400 shrink-0" />
+                                      ) : (
+                                        <ChevronRight className="w-3.5 h-3.5 text-slate-400 shrink-0" />
+                                      )}
+                                      <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600 shrink-0" />
+                                      <span className="truncate">
+                                        {isDoneExpanded
+                                          ? '完了済みを折り畳む'
+                                          : `完了済み (${completedCardsInCol.length}件) を表示`}
+                                      </span>
+                                    </span>
+                                    <span className="text-[11px] text-slate-400 tabular-nums shrink-0">
+                                      {completedCardsInCol.length}
+                                    </span>
+                                  </button>
+
+                                  {isDoneExpanded && (
+                                    <div className="mt-2 space-y-2">
+                                      {completedCardsInCol.map(c => renderCardItem(c, { hideNextArrow: true }))}
+                                    </div>
+                                  )}
+                                </div>
+                              )}
+
+                              {isDoneColumn && completedCardsInCol.length === 0 && (
+                                <div className="py-5 text-center text-[11px] text-slate-400">
+                                  {onlyMyTodo ? '自分の完了カードはありません' : '完了カードはありません'}
+                                </div>
+                              )}
+                            </div>
+                          );
+                        })}
                           </div>
                         )}
                       </div>

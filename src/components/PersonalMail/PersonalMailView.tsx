@@ -1,0 +1,1339 @@
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import {
+  Mail,
+  RefreshCw,
+  Search,
+  Star,
+  Paperclip,
+  Trash2,
+  Eye,
+  EyeOff,
+  CheckSquare,
+  CalendarPlus,
+  Reply,
+  AlertTriangle,
+  ShieldCheck,
+  Loader2,
+  ArrowLeft,
+  Download,
+  FileText,
+  Image as ImageIcon,
+  Inbox,
+  MailOpen,
+  X,
+  CheckCircle2,
+  Info,
+  Archive,
+} from 'lucide-react';
+import { API_BASE_URL } from '../../config/api';
+import { AttachmentFile, CalendarEvent, EventType, User } from '../../types';
+import {
+  LocalPersonalMailRecord,
+  MailAttachmentMeta,
+  PersonalMailBodyPayload,
+  PersonalMailHeaderPayload,
+  PersonalMailMyAccount,
+} from '../../types/personalMail';
+import {
+  clearLocalMailCacheForUser,
+  loadLocalMailMeta,
+  loadLocalMails,
+  mergeSyncedHeaders,
+  patchLocalMailRecord,
+  saveFetchedMailBody,
+} from '../../utils/personalMailDb';
+import { buildSafeMailSrcDoc } from '../../utils/mailHtmlSanitizer';
+import { FilePreviewModal } from '../FilePreviewModal';
+import { QuickTaskFromSourceModal } from '../ProjectManagement/QuickTaskFromSourceModal';
+import { ensureJstIsoString, getLocalDateStr } from '../../utils/dateUtils';
+
+interface PersonalMailViewProps {
+  currentUser: User;
+  allUsers: User[];
+  account: PersonalMailMyAccount | null;
+  impersonatorAdmin?: User | null;
+  onAddEvent?: (eventData: Omit<CalendarEvent, 'id'>) => void | Promise<void>;
+  onUnreadCountChange?: (count: number) => void;
+}
+
+function formatFileSize(bytes?: number): string {
+  if (!bytes || bytes <= 0) return '0 B';
+  if (bytes < 1024) return `${bytes} B`;
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
+  return `${(bytes / (1024 * 1024)).toFixed(2)} MB`;
+}
+
+function formatMailListDateJst(iso?: string): string {
+  if (!iso) return '';
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return '';
+  const now = new Date();
+  const fmtDate = (dt: Date) =>
+    dt.toLocaleDateString('ja-JP', {
+      timeZone: 'Asia/Tokyo',
+      year: 'numeric',
+      month: '2-digit',
+      day: '2-digit',
+    });
+  if (fmtDate(d) === fmtDate(now)) {
+    return d.toLocaleTimeString('ja-JP', {
+      timeZone: 'Asia/Tokyo',
+      hour: '2-digit',
+      minute: '2-digit',
+    });
+  }
+  const y1 = d.toLocaleDateString('ja-JP', { timeZone: 'Asia/Tokyo', year: 'numeric' });
+  const y2 = now.toLocaleDateString('ja-JP', { timeZone: 'Asia/Tokyo', year: 'numeric' });
+  if (y1 === y2) {
+    return d.toLocaleDateString('ja-JP', {
+      timeZone: 'Asia/Tokyo',
+      month: 'numeric',
+      day: 'numeric',
+    });
+  }
+  return d.toLocaleDateString('ja-JP', {
+    timeZone: 'Asia/Tokyo',
+    year: 'numeric',
+    month: 'numeric',
+    day: 'numeric',
+  });
+}
+
+function formatMailFullDateJst(iso?: string): string {
+  if (!iso) return '—';
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return iso;
+  return d.toLocaleString('ja-JP', {
+    timeZone: 'Asia/Tokyo',
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+    weekday: 'short',
+    hour: '2-digit',
+    minute: '2-digit',
+  });
+}
+
+function extractSenderDisplay(mail: LocalPersonalMailRecord): string {
+  if (mail.from && mail.from.length > 0) {
+    const primary = mail.from[0];
+    return primary.name?.trim() || primary.address || mail.fromText || '(差出人不明)';
+  }
+  return mail.fromText || '(差出人不明)';
+}
+
+function buildSafeMailtoHref(mail: LocalPersonalMailRecord): string | null {
+  const replyAddr =
+    mail.replyTo?.[0]?.address ||
+    mail.from?.[0]?.address ||
+    (mail.fromText.match(/[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}/)?.[0] ?? '');
+  if (!replyAddr || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(replyAddr)) {
+    return null;
+  }
+  const cleanSubject = mail.subject.startsWith('Re:') ? mail.subject : `Re: ${mail.subject}`;
+  return `mailto:${encodeURIComponent(replyAddr)}?subject=${encodeURIComponent(cleanSubject)}`;
+}
+
+function sanitizeDownloadFilename(name?: string): string {
+  const cleaned = (name || 'attachment')
+    .replace(/[\\/:*?"<>|\u0000-\u001f]/g, '_')
+    .trim();
+  return cleaned || 'attachment';
+}
+
+export const PersonalMailView: React.FC<PersonalMailViewProps> = ({
+  currentUser,
+  allUsers,
+  account,
+  impersonatorAdmin,
+  onAddEvent,
+  onUnreadCountChange,
+}) => {
+  const [mails, setMails] = useState<LocalPersonalMailRecord[]>([]);
+  const [lastSyncedAt, setLastSyncedAt] = useState<string | null>(null);
+  const [serverTotalCount, setServerTotalCount] = useState<number | null>(null);
+  const [isInitialLoading, setIsInitialLoading] = useState(true);
+  const [isSyncing, setIsSyncing] = useState(false);
+  const [syncError, setSyncError] = useState<string | null>(null);
+  const [toast, setToast] = useState<{ type: 'success' | 'info' | 'error'; text: string } | null>(null);
+
+  const [searchQuery, setSearchQuery] = useState('');
+  const [filterMode, setFilterMode] = useState<'all' | 'unread' | 'starred' | 'attachments'>('all');
+  const [selectedUidl, setSelectedUidl] = useState<string | null>(null);
+
+  // 本文取得状態
+  const [fetchingBodyUidl, setFetchingBodyUidl] = useState<string | null>(null);
+  const [bodyFetchError, setBodyFetchError] = useState<string | null>(null);
+  const [viewFormat, setViewFormat] = useState<'html' | 'text'>('html');
+  const [allowExternalImages, setAllowExternalImages] = useState(false);
+
+  // 添付プレビュー・DL
+  const [loadingAttachmentIdx, setLoadingAttachmentIdx] = useState<number | null>(null);
+  const [previewFile, setPreviewFile] = useState<AttachmentFile | null>(null);
+  const previewBlobUrlRef = useRef<string | null>(null);
+
+  // 連携モーダル
+  const [isQuickTaskOpen, setIsQuickTaskOpen] = useState(false);
+  const [isQuickEventOpen, setIsQuickEventOpen] = useState(false);
+  const [eventTitle, setEventTitle] = useState('');
+  const [eventDate, setEventDate] = useState(() => getLocalDateStr(new Date()));
+  const [eventStartTime, setEventStartTime] = useState('10:00');
+  const [eventEndTime, setEventEndTime] = useState('11:00');
+  const [eventAllDay, setEventAllDay] = useState(false);
+  const [eventType, setEventType] = useState<EventType>('personal');
+  const [eventMemo, setEventMemo] = useState('');
+  const [isSavingEvent, setIsSavingEvent] = useState(false);
+
+  // ローカルキャッシュ消去確認
+  const [isClearConfirmOpen, setIsClearConfirmOpen] = useState(false);
+
+  const userId = String(currentUser.id);
+  const accountId = account?.accountId || '';
+
+  const showToast = useCallback((type: 'success' | 'info' | 'error', text: string) => {
+    setToast({ type, text });
+    window.setTimeout(() => {
+      setToast((prev) => (prev?.text === text ? null : prev));
+    }, 4000);
+  }, []);
+
+  // Blob URL クリーンアップ
+  const revokePreviewBlobUrl = useCallback(() => {
+    if (previewBlobUrlRef.current) {
+      URL.revokeObjectURL(previewBlobUrlRef.current);
+      previewBlobUrlRef.current = null;
+    }
+  }, []);
+
+  useEffect(() => {
+    return () => {
+      revokePreviewBlobUrl();
+    };
+  }, [revokePreviewBlobUrl]);
+
+  // IndexedDB から既存ローカルキャッシュを即時復元
+  useEffect(() => {
+    let cancelled = false;
+    if (!account || !accountId || impersonatorAdmin) {
+      setIsInitialLoading(false);
+      return;
+    }
+
+    const hydrate = async () => {
+      setIsInitialLoading(true);
+      const [localList, meta] = await Promise.all([
+        loadLocalMails(userId, accountId),
+        loadLocalMailMeta(userId, accountId),
+      ]);
+      if (cancelled) return;
+      setMails(localList);
+      setLastSyncedAt(meta?.lastSyncedAt || null);
+      setServerTotalCount(typeof meta?.lastServerTotalCount === 'number' ? meta.lastServerTotalCount : null);
+      setIsInitialLoading(false);
+    };
+
+    hydrate();
+    return () => {
+      cancelled = true;
+    };
+  }, [userId, accountId, account, impersonatorAdmin]);
+
+  // 未読件数を親へ通知
+  const visibleMails = useMemo(() => mails.filter((m) => !m.isHiddenLocally), [mails]);
+  const unreadCount = useMemo(() => visibleMails.filter((m) => !m.isRead).length, [visibleMails]);
+
+  useEffect(() => {
+    onUnreadCountChange?.(unreadCount);
+  }, [unreadCount, onUnreadCountChange]);
+
+  // 新着ヘッダー同期
+  const handleSyncHeaders = useCallback(async () => {
+    if (!account || !accountId || impersonatorAdmin || isSyncing) return;
+    setIsSyncing(true);
+    setSyncError(null);
+    try {
+      const knownUidls = mails.map((m) => m.uidl);
+      const res = await fetch(`${API_BASE_URL}/personal-mail/me/sync-headers`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          knownUidls,
+          limit: 80,
+        }),
+      });
+
+      if (res.status === 404) {
+        setSyncError('メール中継APIがまだサーバーへ反映されていません。');
+        return;
+      }
+
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        throw new Error(data.error || `メール同期に失敗しました (${res.status})`);
+      }
+
+      const newHeaders: PersonalMailHeaderPayload[] = Array.isArray(data.headers) ? data.headers : [];
+      const activeServerUidls: string[] = Array.isArray(data.activeServerUidls) ? data.activeServerUidls : [];
+      const syncedAt: string = data.syncedAt || new Date().toISOString();
+      const totalCount: number | undefined =
+        typeof data.serverTotalCount === 'number' ? data.serverTotalCount : undefined;
+
+      const merged = await mergeSyncedHeaders(
+        userId,
+        accountId,
+        newHeaders,
+        activeServerUidls,
+        syncedAt,
+        totalCount
+      );
+      setMails(merged);
+      setLastSyncedAt(syncedAt);
+      if (typeof totalCount === 'number') {
+        setServerTotalCount(totalCount);
+      }
+
+      if (newHeaders.length > 0) {
+        showToast('success', `${newHeaders.length}件の新着メールを取り込みました。`);
+      } else {
+        showToast('info', '新着メールはありませんでした。');
+      }
+    } catch (err: any) {
+      setSyncError(err?.message || 'メール同期中にエラーが発生しました。');
+    } finally {
+      setIsSyncing(false);
+    }
+  }, [account, accountId, impersonatorAdmin, isSyncing, mails, userId, showToast]);
+
+  // 初回ロード後、まだ1度も同期していない場合は自動で初回同期を1回実行
+  const autoSyncedAccountRef = useRef<string | null>(null);
+  useEffect(() => {
+    if (
+      !isInitialLoading &&
+      account &&
+      accountId &&
+      !impersonatorAdmin &&
+      autoSyncedAccountRef.current !== accountId
+    ) {
+      autoSyncedAccountRef.current = accountId;
+      handleSyncHeaders();
+    }
+  }, [isInitialLoading, account, accountId, impersonatorAdmin, handleSyncHeaders]);
+
+  const selectedMail = useMemo(
+    () => mails.find((m) => m.uidl === selectedUidl) || null,
+    [mails, selectedUidl]
+  );
+
+  // 本文オンデマンド取得
+  const fetchMailBody = useCallback(
+    async (mail: LocalPersonalMailRecord) => {
+      if (!account || !accountId || impersonatorAdmin) return;
+      setFetchingBodyUidl(mail.uidl);
+      setBodyFetchError(null);
+      try {
+        const res = await fetch(`${API_BASE_URL}/personal-mail/me/message`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ uidl: mail.uidl }),
+        });
+
+        const data = await res.json().catch(() => ({}));
+
+        if (res.status === 404 || data.unavailableOnServer) {
+          const updated = await patchLocalMailRecord(userId, accountId, mail.uidl, {
+            missingOnServer: true,
+            isRead: true,
+          });
+          if (updated) {
+            setMails((prev) => prev.map((m) => (m.uidl === mail.uidl ? updated : m)));
+          }
+          setBodyFetchError(
+            'このメールは本文受信前にPCのメールソフト等でサーバーから削除されたため、本文を取得できませんでした。'
+          );
+          return;
+        }
+
+        if (!res.ok || !data.message) {
+          throw new Error(data.error || `本文の取得に失敗しました (${res.status})`);
+        }
+
+        const payload = data.message as PersonalMailBodyPayload;
+        const fetchedAt = new Date().toISOString();
+        const saved = await saveFetchedMailBody(userId, accountId, payload, fetchedAt);
+        if (saved) {
+          setMails((prev) => prev.map((m) => (m.uidl === mail.uidl ? saved : m)));
+          setViewFormat(saved.htmlBody ? 'html' : 'text');
+        }
+      } catch (err: any) {
+        setBodyFetchError(err?.message || 'メール本文の読み込みに失敗しました。');
+      } finally {
+        setFetchingBodyUidl((curr) => (curr === mail.uidl ? null : curr));
+      }
+    },
+    [account, accountId, impersonatorAdmin, userId]
+  );
+
+  const handleSelectMail = useCallback(
+    async (mail: LocalPersonalMailRecord) => {
+      setSelectedUidl(mail.uidl);
+      setBodyFetchError(null);
+      setAllowExternalImages(false);
+      setViewFormat(mail.htmlBody ? 'html' : 'text');
+
+      if (!mail.bodyFetched && !mail.missingOnServer) {
+        fetchMailBody(mail);
+      } else if (!mail.isRead) {
+        const updated = await patchLocalMailRecord(userId, accountId, mail.uidl, { isRead: true });
+        if (updated) {
+          setMails((prev) => prev.map((m) => (m.uidl === mail.uidl ? updated : m)));
+        }
+      }
+    },
+    [fetchMailBody, userId, accountId]
+  );
+
+  const handleToggleRead = async (mail: LocalPersonalMailRecord) => {
+    const nextRead = !mail.isRead;
+    const updated = await patchLocalMailRecord(userId, accountId, mail.uidl, { isRead: nextRead });
+    if (updated) {
+      setMails((prev) => prev.map((m) => (m.uidl === mail.uidl ? updated : m)));
+    }
+  };
+
+  const handleToggleStar = async (mail: LocalPersonalMailRecord, e?: React.MouseEvent) => {
+    if (e) e.stopPropagation();
+    const nextStar = !mail.isStarred;
+    const updated = await patchLocalMailRecord(userId, accountId, mail.uidl, { isStarred: nextStar });
+    if (updated) {
+      setMails((prev) => prev.map((m) => (m.uidl === mail.uidl ? updated : m)));
+    }
+  };
+
+  const handleHideLocally = async (mail: LocalPersonalMailRecord) => {
+    const updated = await patchLocalMailRecord(userId, accountId, mail.uidl, {
+      isHiddenLocally: true,
+      isRead: true,
+    });
+    if (updated) {
+      setMails((prev) => prev.map((m) => (m.uidl === mail.uidl ? updated : m)));
+    }
+    if (selectedUidl === mail.uidl) {
+      setSelectedUidl(null);
+    }
+    showToast('info', 'この端末の一覧から非表示にしました（メールサーバー上には残ります）。');
+  };
+
+  const handleClearLocalCache = async () => {
+    await clearLocalMailCacheForUser(userId);
+    setMails([]);
+    setSelectedUidl(null);
+    setLastSyncedAt(null);
+    setIsClearConfirmOpen(false);
+    showToast('success', 'この端末に保存されていたメールデータをすべて消去しました。');
+  };
+
+  // 添付ファイル取得（プレビューまたはダウンロード）
+  const handleFetchAttachment = async (
+    mail: LocalPersonalMailRecord,
+    att: MailAttachmentMeta,
+    mode: 'preview' | 'download'
+  ) => {
+    if (loadingAttachmentIdx !== null) return;
+    setLoadingAttachmentIdx(att.index);
+    try {
+      const res = await fetch(`${API_BASE_URL}/personal-mail/me/attachment`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          uidl: mail.uidl,
+          attachmentIndex: att.index,
+        }),
+      });
+
+      if (res.status === 404) {
+        const err = await res.json().catch(() => ({}));
+        if (err.unavailableOnServer) {
+          await patchLocalMailRecord(userId, accountId, mail.uidl, { missingOnServer: true });
+          setMails((prev) => prev.map((m) => (m.uidl === mail.uidl ? { ...m, missingOnServer: true } : m)));
+          showToast('error', 'サーバーから既に削除されているため添付ファイルを取得できませんでした。');
+          return;
+        }
+        throw new Error(err.error || '添付ファイルが見つかりませんでした。');
+      }
+
+      if (!res.ok) {
+        const err = await res.json().catch(() => ({}));
+        throw new Error(err.error || `添付ファイルの取得に失敗しました (${res.status})`);
+      }
+
+      const blob = await res.blob();
+      const safeName = sanitizeDownloadFilename(att.filename);
+
+      if (mode === 'download') {
+        const url = URL.createObjectURL(blob);
+        const a = document.createElement('a');
+        a.href = url;
+        a.download = safeName;
+        document.body.appendChild(a);
+        a.click();
+        a.remove();
+        window.setTimeout(() => URL.revokeObjectURL(url), 5000);
+        return;
+      }
+
+      // プレビュー（既存 FilePreviewModal を再利用）
+      revokePreviewBlobUrl();
+      const blobUrl = URL.createObjectURL(blob);
+      previewBlobUrlRef.current = blobUrl;
+      setPreviewFile({
+        id: `mail-att-${mail.uidl}-${att.index}`,
+        name: safeName,
+        size: formatFileSize(att.size || blob.size),
+        url: blobUrl,
+        type: att.contentType || blob.type || 'application/octet-stream',
+      });
+    } catch (err: any) {
+      showToast('error', err?.message || '添付ファイルの読み込みに失敗しました。');
+    } finally {
+      setLoadingAttachmentIdx(null);
+    }
+  };
+
+  // クイック予定登録モーダル起動
+  const openQuickEventModal = (mail: LocalPersonalMailRecord) => {
+    const bodyExcerpt = (mail.textBody || '').trim().slice(0, 500);
+    setEventTitle(mail.subject || 'メールからの予定');
+    setEventDate(getLocalDateStr(new Date()));
+    setEventStartTime('10:00');
+    setEventEndTime('11:00');
+    setEventAllDay(false);
+    setEventType('personal');
+    setEventMemo(
+      `【メールより登録】\n差出人: ${mail.fromText}\n受信日時: ${formatMailFullDateJst(mail.date)}\n\n${bodyExcerpt}`
+    );
+    setIsQuickEventOpen(true);
+  };
+
+  const handleCreateQuickEvent = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!onAddEvent || !eventTitle.trim()) return;
+    setIsSavingEvent(true);
+    try {
+      const startIso = eventAllDay
+        ? ensureJstIsoString(`${eventDate}T00:00:00+09:00`)
+        : ensureJstIsoString(`${eventDate}T${eventStartTime}:00+09:00`);
+      const endIso = eventAllDay
+        ? ensureJstIsoString(`${eventDate}T23:59:00+09:00`)
+        : ensureJstIsoString(`${eventDate}T${eventEndTime}:00+09:00`);
+
+      await onAddEvent({
+        title: eventTitle.trim(),
+        start: startIso,
+        end: endIso,
+        isAllDay: eventAllDay,
+        type: eventType,
+        officeId: currentUser.officeId,
+        office: currentUser.office,
+        divisionId: currentUser.divisionId,
+        division: currentUser.division,
+        attendees: [currentUser],
+        createdBy: currentUser,
+        createdById: String(currentUser.id),
+        memo: eventMemo,
+        isGoogleSynced: false,
+      });
+
+      setIsQuickEventOpen(false);
+      showToast('success', 'カレンダーへ予定を追加しました。');
+    } catch (err: any) {
+      showToast('error', err?.message || '予定の登録に失敗しました。');
+    } finally {
+      setIsSavingEvent(false);
+    }
+  };
+
+  // 絞り込み一覧
+  const filteredMails = useMemo(() => {
+    const q = searchQuery.trim().toLowerCase();
+    return visibleMails.filter((m) => {
+      if (filterMode === 'unread' && m.isRead) return false;
+      if (filterMode === 'starred' && !m.isStarred) return false;
+      if (filterMode === 'attachments' && !m.hasAttachments) return false;
+      if (!q) return true;
+      const haystack = [m.subject, m.fromText, m.toText, m.textBody || ''].join(' ').toLowerCase();
+      return haystack.includes(q);
+    });
+  }, [visibleMails, filterMode, searchQuery]);
+
+  // サニタイズ済みHTML（sandboxed iframe srcDoc）
+  const sanitizedHtml = useMemo(() => {
+    if (!selectedMail?.htmlBody || viewFormat !== 'html') return null;
+    return buildSafeMailSrcDoc(selectedMail.htmlBody, { allowExternalImages });
+  }, [selectedMail?.htmlBody, viewFormat, allowExternalImages]);
+
+  // タスク化モーダル用初期本文
+  const quickTaskDescription = useMemo(() => {
+    if (!selectedMail) return '';
+    const snippet = (selectedMail.textBody || '').trim().slice(0, 1200);
+    return `【メールから作成】\n差出人: ${selectedMail.fromText}\n受信日時: ${formatMailFullDateJst(
+      selectedMail.date
+    )}\n\n${snippet}`;
+  }, [selectedMail]);
+
+  // 代理ログイン中は閲覧禁止
+  if (impersonatorAdmin) {
+    return (
+      <div className="flex-1 bg-white rounded-2xl border border-slate-200 p-8 text-center space-y-3 shadow-xs">
+        <div className="w-12 h-12 mx-auto rounded-2xl bg-amber-50 border border-amber-200 flex items-center justify-center">
+          <ShieldCheck className="w-6 h-6 text-amber-600" />
+        </div>
+        <h2 className="text-base font-bold text-slate-900">代理表示中は個人メールを閲覧できません</h2>
+        <p className="text-xs text-slate-600 max-w-md mx-auto leading-relaxed">
+          プライバシー保護のため、他メンバーの画面を代理表示している間は個人メール機能を利用できません。ご自身の管理者アカウントへ復帰してからご利用ください。
+        </p>
+      </div>
+    );
+  }
+
+  // 未割り当て状態
+  if (!account || !account.isEnabled) {
+    return (
+      <div className="flex-1 bg-white rounded-2xl border border-slate-200 p-8 text-center space-y-3 shadow-xs">
+        <div className="w-12 h-12 mx-auto rounded-2xl bg-slate-100 flex items-center justify-center">
+          <Mail className="w-6 h-6 text-slate-400" />
+        </div>
+        <h2 className="text-base font-bold text-slate-900">メールアカウントが割り当てられていません</h2>
+        <p className="text-xs text-slate-500 max-w-md mx-auto leading-relaxed">
+          管理者メニューの「個人メール連携」からアカウントが割り当てられると、ここで会社メールを受信・確認できるようになります。
+        </p>
+      </div>
+    );
+  }
+
+  const mailtoHref = selectedMail ? buildSafeMailtoHref(selectedMail) : null;
+
+  return (
+    <div className="flex-1 min-w-0 flex flex-col gap-3">
+      {/* ヘッダーバー */}
+      <div className="bg-white rounded-2xl border border-slate-200 px-4 py-3.5 shadow-xs flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+        <div className="min-w-0">
+          <div className="flex flex-wrap items-center gap-2">
+            <h2 className="text-base font-bold text-slate-900 flex items-center gap-2">
+              <Mail className="w-5 h-5 text-indigo-600 shrink-0" />
+              <span>メール</span>
+            </h2>
+            <span className="text-xs font-mono text-slate-600 bg-slate-100 px-2 py-0.5 rounded-md truncate max-w-[240px] sm:max-w-xs">
+              {account.displayEmail || account.mailUser}
+            </span>
+            <span className="text-[10px] font-bold px-2 py-0.5 rounded-md bg-emerald-50 text-emerald-700 border border-emerald-200 uppercase whitespace-nowrap">
+              {account.protocol} 読み取り専用
+            </span>
+            {unreadCount > 0 && (
+              <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-indigo-600 text-white whitespace-nowrap">
+                未読 {unreadCount}件
+              </span>
+            )}
+          </div>
+          <div className="text-[11px] text-slate-400 mt-1 flex flex-wrap items-center gap-x-3 gap-y-0.5">
+            <span>最終同期: {lastSyncedAt ? formatMailFullDateJst(lastSyncedAt) : '未同期'}</span>
+            {typeof serverTotalCount === 'number' && (
+              <span>サーバー上: {serverTotalCount}件</span>
+            )}
+            <span>端末保存: {visibleMails.length}件</span>
+          </div>
+        </div>
+
+        <div className="flex items-center gap-2 shrink-0">
+          <button
+            type="button"
+            onClick={handleSyncHeaders}
+            disabled={isSyncing}
+            className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-xs font-bold text-white bg-indigo-600 hover:bg-indigo-700 disabled:opacity-60 shadow-xs transition-colors cursor-pointer whitespace-nowrap"
+          >
+            <RefreshCw className={`w-3.5 h-3.5 ${isSyncing ? 'animate-spin' : ''}`} />
+            {isSyncing ? '確認中...' : '新着を確認'}
+          </button>
+          <button
+            type="button"
+            onClick={() => setIsClearConfirmOpen(true)}
+            disabled={mails.length === 0}
+            className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl text-xs font-bold text-slate-600 bg-slate-100 hover:bg-rose-50 hover:text-rose-700 disabled:opacity-40 transition-colors cursor-pointer whitespace-nowrap"
+            title="この端末のブラウザ（IndexedDB）に保存されているメールキャッシュを完全消去します"
+          >
+            <Trash2 className="w-3.5 h-3.5" />
+            <span className="hidden sm:inline">端末データ消去</span>
+          </button>
+        </div>
+      </div>
+
+      {/* トースト・同期エラー */}
+      {toast && (
+        <div
+          className={`rounded-xl border px-4 py-2.5 text-xs font-medium flex items-center justify-between gap-2 ${
+            toast.type === 'success'
+              ? 'bg-emerald-50 border-emerald-200 text-emerald-800'
+              : toast.type === 'error'
+              ? 'bg-rose-50 border-rose-200 text-rose-800'
+              : 'bg-sky-50 border-sky-200 text-sky-800'
+          }`}
+        >
+          <div className="flex items-center gap-2">
+            {toast.type === 'success' ? (
+              <CheckCircle2 className="w-4 h-4 shrink-0" />
+            ) : toast.type === 'error' ? (
+              <AlertTriangle className="w-4 h-4 shrink-0" />
+            ) : (
+              <Info className="w-4 h-4 shrink-0" />
+            )}
+            <span>{toast.text}</span>
+          </div>
+          <button type="button" onClick={() => setToast(null)} className="p-0.5 cursor-pointer">
+            <X className="w-3.5 h-3.5" />
+          </button>
+        </div>
+      )}
+
+      {syncError && (
+        <div className="rounded-xl border border-rose-200 bg-rose-50 px-4 py-3 text-xs text-rose-800 flex items-center justify-between gap-2">
+          <div className="flex items-center gap-2">
+            <AlertTriangle className="w-4 h-4 shrink-0 text-rose-600" />
+            <span>{syncError}</span>
+          </div>
+          <button
+            type="button"
+            onClick={() => setSyncError(null)}
+            className="p-1 hover:bg-rose-100 rounded-lg cursor-pointer"
+          >
+            <X className="w-3.5 h-3.5" />
+          </button>
+        </div>
+      )}
+
+      {/* メイン2ペイン */}
+      <div className="bg-white rounded-2xl border border-slate-200 shadow-xs overflow-hidden flex flex-col lg:flex-row min-h-[560px] lg:h-[calc(100vh-230px)]">
+        {/* 左ペイン: メール一覧 */}
+        <div
+          className={`${
+            selectedMail ? 'hidden lg:flex' : 'flex'
+          } flex-col w-full lg:w-[360px] xl:w-[400px] lg:border-r border-slate-200 shrink-0 min-h-0`}
+        >
+          {/* 検索＆フィルタ */}
+          <div className="p-3 border-b border-slate-100 space-y-2.5 bg-slate-50/70">
+            <div className="relative">
+              <Search className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
+              <input
+                type="text"
+                value={searchQuery}
+                onChange={(e) => setSearchQuery(e.target.value)}
+                placeholder="件名・差出人・受信済み本文を検索..."
+                className="w-full pl-8 pr-8 py-1.5 text-xs bg-white border border-slate-200 rounded-xl focus:outline-none focus:ring-2 focus:ring-indigo-500"
+              />
+              {searchQuery && (
+                <button
+                  type="button"
+                  onClick={() => setSearchQuery('')}
+                  className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600 cursor-pointer"
+                >
+                  <X className="w-3.5 h-3.5" />
+                </button>
+              )}
+            </div>
+
+            <div className="grid grid-cols-4 gap-1 bg-slate-200/60 p-0.5 rounded-lg text-[11px] font-bold">
+              {(
+                [
+                  { id: 'all', label: 'すべて' },
+                  { id: 'unread', label: '未読' },
+                  { id: 'starred', label: 'スター' },
+                  { id: 'attachments', label: '添付' },
+                ] as const
+              ).map((tab) => (
+                <button
+                  key={tab.id}
+                  type="button"
+                  onClick={() => setFilterMode(tab.id)}
+                  className={`py-1 rounded-md transition-colors cursor-pointer whitespace-nowrap ${
+                    filterMode === tab.id
+                      ? 'bg-white text-indigo-700 shadow-2xs'
+                      : 'text-slate-600 hover:text-slate-900'
+                  }`}
+                >
+                  {tab.label}
+                </button>
+              ))}
+            </div>
+          </div>
+
+          {/* リスト本体 */}
+          <div className="flex-1 overflow-y-auto divide-y divide-slate-100">
+            {isInitialLoading ? (
+              <div className="py-16 flex flex-col items-center justify-center gap-2 text-xs text-slate-500">
+                <Loader2 className="w-5 h-5 animate-spin text-indigo-500" />
+                <span>ローカルキャッシュを読み込み中...</span>
+              </div>
+            ) : filteredMails.length === 0 ? (
+              <div className="py-16 px-6 text-center space-y-2 text-xs text-slate-400">
+                <Inbox className="w-8 h-8 mx-auto text-slate-300" />
+                <p className="font-medium text-slate-500">
+                  {visibleMails.length === 0
+                    ? '受信メールはまだありません'
+                    : '条件に一致するメールがありません'}
+                </p>
+                {visibleMails.length === 0 && (
+                  <p className="text-[11px]">右上の「新着を確認」を押すとメール一覧を取得します。</p>
+                )}
+              </div>
+            ) : (
+              filteredMails.map((mail) => {
+                const isSelected = selectedUidl === mail.uidl;
+                const senderName = extractSenderDisplay(mail);
+                return (
+                  <div
+                    key={mail.uidl}
+                    onClick={() => handleSelectMail(mail)}
+                    className={`px-3.5 py-3 cursor-pointer transition-colors relative ${
+                      isSelected
+                        ? 'bg-indigo-50/90 border-l-4 border-l-indigo-600'
+                        : !mail.isRead
+                        ? 'bg-white hover:bg-slate-50 border-l-4 border-l-indigo-400/70'
+                        : 'bg-slate-50/30 hover:bg-slate-50 border-l-4 border-l-transparent'
+                    }`}
+                  >
+                    <div className="flex items-start justify-between gap-2">
+                      <div className="flex items-center gap-1.5 min-w-0">
+                        {!mail.isRead && (
+                          <span className="w-2 h-2 rounded-full bg-indigo-600 shrink-0" />
+                        )}
+                        <span
+                          className={`text-xs truncate ${
+                            !mail.isRead ? 'font-bold text-slate-900' : 'font-medium text-slate-700'
+                          }`}
+                        >
+                          {senderName}
+                        </span>
+                      </div>
+                      <div className="flex items-center gap-1 shrink-0">
+                        {mail.hasAttachments && (
+                          <Paperclip className="w-3 h-3 text-slate-400" />
+                        )}
+                        <span className="text-[10px] text-slate-400 tabular-nums whitespace-nowrap">
+                          {formatMailListDateJst(mail.date)}
+                        </span>
+                      </div>
+                    </div>
+
+                    <div className="mt-1 flex items-center justify-between gap-2">
+                      <p
+                        className={`text-xs truncate ${
+                          !mail.isRead ? 'font-bold text-slate-900' : 'text-slate-700'
+                        }`}
+                      >
+                        {mail.subject || '(件名なし)'}
+                      </p>
+                      <button
+                        type="button"
+                        onClick={(e) => handleToggleStar(mail, e)}
+                        className={`p-0.5 rounded hover:bg-amber-50 cursor-pointer shrink-0 ${
+                          mail.isStarred ? 'text-amber-500' : 'text-slate-300 hover:text-amber-400'
+                        }`}
+                        title={mail.isStarred ? 'スター解除' : 'スターを付ける'}
+                      >
+                        <Star className={`w-3.5 h-3.5 ${mail.isStarred ? 'fill-amber-400' : ''}`} />
+                      </button>
+                    </div>
+
+                    <div className="mt-1 flex items-center gap-1.5 text-[10px] text-slate-400">
+                      {mail.bodyFetched ? (
+                        <span className="truncate text-slate-500">
+                          {(mail.textBody || '').replace(/\s+/g, ' ').slice(0, 60) || '(本文保存済み)'}
+                        </span>
+                      ) : mail.missingOnServer ? (
+                        <span className="text-amber-600 font-medium">サーバー削除済み（本文未取得）</span>
+                      ) : (
+                        <span className="text-slate-400">選択時に本文を受信</span>
+                      )}
+                    </div>
+                  </div>
+                );
+              })
+            )}
+          </div>
+        </div>
+
+        {/* 右ペイン: メール詳細 */}
+        <div
+          className={`${
+            selectedMail ? 'flex' : 'hidden lg:flex'
+          } flex-1 flex-col min-w-0 min-h-0 bg-white`}
+        >
+          {!selectedMail ? (
+            <div className="flex-1 flex flex-col items-center justify-center p-8 text-center text-slate-400 space-y-2">
+              <MailOpen className="w-10 h-10 text-slate-200" />
+              <p className="text-sm font-medium text-slate-500">メールを選択して本文を表示</p>
+              <p className="text-xs text-slate-400 max-w-sm">
+                選択したメールの本文だけをオンデマンドで受信し、この端末のブラウザ内へ保存します。
+              </p>
+            </div>
+          ) : (
+            <>
+              {/* 詳細アクションバー */}
+              <div className="px-4 py-2.5 bg-slate-50 border-b border-slate-200 flex flex-wrap items-center justify-between gap-2 shrink-0">
+                <div className="flex items-center gap-1.5">
+                  <button
+                    type="button"
+                    onClick={() => setSelectedUidl(null)}
+                    className="lg:hidden inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg text-xs font-bold text-slate-700 bg-white border border-slate-200 hover:bg-slate-100 cursor-pointer"
+                  >
+                    <ArrowLeft className="w-3.5 h-3.5" />
+                    一覧
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => handleToggleRead(selectedMail)}
+                    className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg text-xs font-semibold text-slate-600 hover:bg-white hover:text-indigo-700 border border-transparent hover:border-slate-200 transition-colors cursor-pointer whitespace-nowrap"
+                    title={selectedMail.isRead ? '未読に戻す' : '既読にする'}
+                  >
+                    {selectedMail.isRead ? <EyeOff className="w-3.5 h-3.5" /> : <Eye className="w-3.5 h-3.5" />}
+                    <span>{selectedMail.isRead ? '未読にする' : '既読にする'}</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => handleToggleStar(selectedMail)}
+                    className={`inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg text-xs font-semibold border border-transparent hover:bg-white hover:border-slate-200 transition-colors cursor-pointer whitespace-nowrap ${
+                      selectedMail.isStarred ? 'text-amber-600' : 'text-slate-600'
+                    }`}
+                  >
+                    <Star className={`w-3.5 h-3.5 ${selectedMail.isStarred ? 'fill-amber-400 text-amber-500' : ''}`} />
+                    <span>スター</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => handleHideLocally(selectedMail)}
+                    className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg text-xs font-semibold text-slate-500 hover:bg-white hover:text-rose-600 border border-transparent hover:border-slate-200 transition-colors cursor-pointer whitespace-nowrap"
+                    title="この端末の一覧から非表示（メールサーバー上からは削除されません）"
+                  >
+                    <Archive className="w-3.5 h-3.5" />
+                    <span>端末から非表示</span>
+                  </button>
+                </div>
+
+                {/* TERAPO連携アクション */}
+                <div className="flex flex-wrap items-center gap-1.5">
+                  <button
+                    type="button"
+                    onClick={() => setIsQuickTaskOpen(true)}
+                    className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg text-xs font-bold text-indigo-700 bg-indigo-50 hover:bg-indigo-100 border border-indigo-200 transition-colors cursor-pointer whitespace-nowrap"
+                    title="このメールの内容からプロジェクトタスクを作成"
+                  >
+                    <CheckSquare className="w-3.5 h-3.5" />
+                    <span>タスク化</span>
+                  </button>
+                  {onAddEvent && (
+                    <button
+                      type="button"
+                      onClick={() => openQuickEventModal(selectedMail)}
+                      className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg text-xs font-bold text-emerald-700 bg-emerald-50 hover:bg-emerald-100 border border-emerald-200 transition-colors cursor-pointer whitespace-nowrap"
+                      title="このメールの内容からカレンダーへ予定を登録"
+                    >
+                      <CalendarPlus className="w-3.5 h-3.5" />
+                      <span>予定に追加</span>
+                    </button>
+                  )}
+                  {mailtoHref && (
+                    <a
+                      href={mailtoHref}
+                      className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg text-xs font-bold text-slate-700 bg-white hover:bg-slate-100 border border-slate-200 transition-colors whitespace-nowrap"
+                      title="端末のメールソフトで返信を作成"
+                    >
+                      <Reply className="w-3.5 h-3.5" />
+                      <span>メーラーで返信</span>
+                    </a>
+                  )}
+                </div>
+              </div>
+
+              {/* ヘッダーメタ情報 */}
+              <div className="px-5 py-4 border-b border-slate-100 space-y-2 shrink-0">
+                <h3 className="text-base font-bold text-slate-900 leading-snug break-words">
+                  {selectedMail.subject || '(件名なし)'}
+                </h3>
+                <div className="grid grid-cols-1 sm:grid-cols-[auto_1fr] gap-x-3 gap-y-1 text-xs">
+                  <span className="font-bold text-slate-400">差出人</span>
+                  <span className="text-slate-800 font-medium break-all">{selectedMail.fromText}</span>
+                  {selectedMail.toText && (
+                    <>
+                      <span className="font-bold text-slate-400">宛先</span>
+                      <span className="text-slate-600 break-all">{selectedMail.toText}</span>
+                    </>
+                  )}
+                  {selectedMail.ccText && (
+                    <>
+                      <span className="font-bold text-slate-400">CC</span>
+                      <span className="text-slate-600 break-all">{selectedMail.ccText}</span>
+                    </>
+                  )}
+                  <span className="font-bold text-slate-400">日時</span>
+                  <span className="text-slate-500">{formatMailFullDateJst(selectedMail.date)}</span>
+                </div>
+
+                {/* HTML / テキスト切替 & 外部画像ブロック通知 */}
+                {selectedMail.bodyFetched && (
+                  <div className="pt-2 flex flex-wrap items-center justify-between gap-2">
+                    {selectedMail.htmlBody ? (
+                      <div className="inline-flex items-center gap-1 bg-slate-100 p-0.5 rounded-lg text-[11px] font-bold">
+                        <button
+                          type="button"
+                          onClick={() => setViewFormat('html')}
+                          className={`px-2.5 py-1 rounded-md cursor-pointer transition-colors ${
+                            viewFormat === 'html' ? 'bg-white text-indigo-700 shadow-2xs' : 'text-slate-500'
+                          }`}
+                        >
+                          HTML表示
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setViewFormat('text')}
+                          className={`px-2.5 py-1 rounded-md cursor-pointer transition-colors ${
+                            viewFormat === 'text' ? 'bg-white text-indigo-700 shadow-2xs' : 'text-slate-500'
+                          }`}
+                        >
+                          テキスト表示
+                        </button>
+                      </div>
+                    ) : (
+                      <span />
+                    )}
+
+                    {sanitizedHtml && sanitizedHtml.blockedExternalImageCount > 0 && !allowExternalImages && (
+                      <div className="inline-flex items-center gap-2 px-3 py-1 rounded-lg bg-amber-50 border border-amber-200 text-[11px] text-amber-800">
+                        <ImageIcon className="w-3.5 h-3.5 text-amber-600 shrink-0" />
+                        <span>外部画像 {sanitizedHtml.blockedExternalImageCount}件を非表示中</span>
+                        <button
+                          type="button"
+                          onClick={() => setAllowExternalImages(true)}
+                          className="font-bold underline text-amber-900 hover:text-indigo-700 cursor-pointer"
+                        >
+                          画像を表示
+                        </button>
+                      </div>
+                    )}
+                  </div>
+                )}
+              </div>
+
+              {/* 本文エリア */}
+              <div className="flex-1 overflow-y-auto p-5 space-y-4">
+                {fetchingBodyUidl === selectedMail.uidl ? (
+                  <div className="py-16 flex flex-col items-center justify-center gap-2 text-xs text-slate-500">
+                    <Loader2 className="w-6 h-6 animate-spin text-indigo-600" />
+                    <span>メールサーバーから本文を受信しています...</span>
+                  </div>
+                ) : bodyFetchError ? (
+                  <div className="rounded-xl border border-amber-200 bg-amber-50 p-4 text-xs text-amber-900 space-y-3">
+                    <div className="flex items-start gap-2">
+                      <AlertTriangle className="w-4 h-4 text-amber-600 shrink-0 mt-0.5" />
+                      <p className="leading-relaxed">{bodyFetchError}</p>
+                    </div>
+                    {!selectedMail.missingOnServer && (
+                      <button
+                        type="button"
+                        onClick={() => fetchMailBody(selectedMail)}
+                        className="px-3 py-1.5 rounded-lg bg-white border border-amber-300 text-amber-900 font-bold hover:bg-amber-100 cursor-pointer"
+                      >
+                        本文を再取得する
+                      </button>
+                    )}
+                  </div>
+                ) : !selectedMail.bodyFetched ? (
+                  <div className="py-12 text-center space-y-3 text-xs text-slate-500">
+                    <p>
+                      {selectedMail.missingOnServer
+                        ? 'このメールはサーバーから既に削除されているため本文を取得できません。'
+                        : '本文が未受信です。下のボタンから本文を取得できます。'}
+                    </p>
+                    {!selectedMail.missingOnServer && (
+                      <button
+                        type="button"
+                        onClick={() => fetchMailBody(selectedMail)}
+                        className="px-4 py-2 rounded-xl bg-indigo-600 text-white font-bold hover:bg-indigo-700 cursor-pointer"
+                      >
+                        本文を受信する
+                      </button>
+                    )}
+                  </div>
+                ) : viewFormat === 'html' && sanitizedHtml ? (
+                  <iframe
+                    title={`mail-body-${selectedMail.uidl}`}
+                    sandbox="allow-popups allow-popups-to-escape-sandbox"
+                    referrerPolicy="no-referrer"
+                    srcDoc={sanitizedHtml.srcDoc}
+                    className="w-full min-h-[380px] h-[52vh] border border-slate-200 rounded-xl bg-white"
+                  />
+                ) : (
+                  <pre className="whitespace-pre-wrap break-words font-sans text-sm leading-relaxed text-slate-800 bg-slate-50/60 border border-slate-100 rounded-xl p-4">
+                    {selectedMail.textBody || '(テキスト本文がありません)'}
+                  </pre>
+                )}
+
+                {/* 添付ファイル一覧 */}
+                {selectedMail.bodyFetched &&
+                  selectedMail.attachments &&
+                  selectedMail.attachments.length > 0 && (
+                    <div className="pt-3 border-t border-slate-100 space-y-2">
+                      <div className="text-xs font-bold text-slate-700 flex items-center gap-1.5">
+                        <Paperclip className="w-4 h-4 text-indigo-600" />
+                        添付ファイル（{selectedMail.attachments.length}件）
+                      </div>
+                      {selectedMail.missingOnServer && (
+                        <p className="text-[11px] text-amber-700">
+                          ※ サーバー上からメールが既に削除されている場合、添付ファイルのオンデマンド取得はできません。
+                        </p>
+                      )}
+                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                        {selectedMail.attachments.map((att) => {
+                          const isBusy = loadingAttachmentIdx === att.index;
+                          return (
+                            <div
+                              key={`${selectedMail.uidl}-att-${att.index}`}
+                              className="flex items-center justify-between gap-2 p-2.5 rounded-xl border border-slate-200 bg-slate-50/70"
+                            >
+                              <div className="flex items-center gap-2 min-w-0">
+                                <FileText className="w-4 h-4 text-indigo-500 shrink-0" />
+                                <div className="min-w-0">
+                                  <div className="text-xs font-bold text-slate-800 truncate" title={att.filename}>
+                                    {att.filename || `添付_${att.index + 1}`}
+                                  </div>
+                                  <div className="text-[10px] text-slate-400">
+                                    {formatFileSize(att.size)}
+                                  </div>
+                                </div>
+                              </div>
+                              <div className="flex items-center gap-1 shrink-0">
+                                <button
+                                  type="button"
+                                  onClick={() => handleFetchAttachment(selectedMail, att, 'preview')}
+                                  disabled={isBusy}
+                                  className="px-2 py-1 rounded-lg text-[11px] font-bold text-indigo-700 bg-indigo-50 hover:bg-indigo-100 disabled:opacity-50 cursor-pointer"
+                                >
+                                  {isBusy ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : '表示'}
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => handleFetchAttachment(selectedMail, att, 'download')}
+                                  disabled={isBusy}
+                                  className="p-1.5 rounded-lg text-slate-600 hover:bg-slate-200 disabled:opacity-50 cursor-pointer"
+                                  title="ダウンロード"
+                                >
+                                  <Download className="w-3.5 h-3.5" />
+                                </button>
+                              </div>
+                            </div>
+                          );
+                        })}
+                      </div>
+                    </div>
+                  )}
+              </div>
+            </>
+          )}
+        </div>
+      </div>
+
+      {/* プライバシー案内フッター */}
+      <div className="text-[11px] text-slate-400 flex items-center gap-1.5 px-1">
+        <ShieldCheck className="w-3.5 h-3.5 text-emerald-600 shrink-0" />
+        <span>
+          メール本文・添付はサーバーへ保存されず、この端末のブラウザ内にのみ保存されます（ログアウト時に自動消去／共用PCでの閲覧はお控えください）。
+        </span>
+      </div>
+
+      {/* 既存プレビューモーダル（PDF / Excel / Word / 画像 / テキスト） */}
+      <FilePreviewModal
+        isOpen={Boolean(previewFile)}
+        onClose={() => {
+          setPreviewFile(null);
+          revokePreviewBlobUrl();
+        }}
+        file={previewFile}
+      />
+
+      {/* プロジェクトタスク化モーダル */}
+      {selectedMail && (
+        <QuickTaskFromSourceModal
+          isOpen={isQuickTaskOpen}
+          onClose={() => setIsQuickTaskOpen(false)}
+          currentUser={currentUser}
+          allUsers={allUsers}
+          initialTitle={selectedMail.subject || 'メール対応'}
+          initialDescription={quickTaskDescription}
+          initialTags={['メール']}
+          sourceLabel="メールからプロジェクトタスクを作成"
+          onCreated={() => {
+            showToast('success', 'プロジェクトタスクを作成しました。');
+          }}
+        />
+      )}
+
+      {/* クイック予定登録モーダル */}
+      {isQuickEventOpen && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-900/50 backdrop-blur-xs"
+          onClick={() => setIsQuickEventOpen(false)}
+        >
+          <div
+            className="bg-white rounded-2xl max-w-md w-full shadow-2xl border border-slate-200 overflow-hidden"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="px-5 py-3.5 bg-slate-50 border-b border-slate-200 flex items-center justify-between">
+              <h4 className="font-bold text-slate-900 text-sm flex items-center gap-2">
+                <CalendarPlus className="w-4 h-4 text-emerald-600" />
+                メールからカレンダーへ予定を追加
+              </h4>
+              <button
+                type="button"
+                onClick={() => setIsQuickEventOpen(false)}
+                className="p-1 text-slate-400 hover:text-slate-700 cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            <form onSubmit={handleCreateQuickEvent} className="p-5 space-y-3.5 text-xs">
+              <div>
+                <label className="block font-bold text-slate-700 mb-1">予定タイトル *</label>
+                <input
+                  type="text"
+                  required
+                  value={eventTitle}
+                  onChange={(e) => setEventTitle(e.target.value)}
+                  className="w-full px-3 py-2 border border-slate-200 rounded-xl focus:outline-none focus:ring-2 focus:ring-indigo-500"
+                />
+              </div>
+              <div className="grid grid-cols-2 gap-3">
+                <div>
+                  <label className="block font-bold text-slate-700 mb-1">日付 (JST) *</label>
+                  <input
+                    type="date"
+                    required
+                    value={eventDate}
+                    onChange={(e) => setEventDate(e.target.value)}
+                    className="w-full px-3 py-2 border border-slate-200 rounded-xl focus:outline-none focus:ring-2 focus:ring-indigo-500"
+                  />
+                </div>
+                <div>
+                  <label className="block font-bold text-slate-700 mb-1">種別</label>
+                  <select
+                    value={eventType}
+                    onChange={(e) => setEventType(e.target.value as EventType)}
+                    className="w-full px-3 py-2 border border-slate-200 rounded-xl focus:outline-none focus:ring-2 focus:ring-indigo-500"
+                  >
+                    <option value="personal">個人予定</option>
+                    <option value="meeting">打合せ・会議</option>
+                    <option value="visitor">来客・訪問</option>
+                    <option value="business_trip">出張</option>
+                    <option value="inspection">点検</option>
+                    <option value="construction">工事</option>
+                    <option value="repair">修理</option>
+                  </select>
+                </div>
+              </div>
+              <label className="inline-flex items-center gap-2 cursor-pointer font-semibold text-slate-700">
+                <input
+                  type="checkbox"
+                  checked={eventAllDay}
+                  onChange={(e) => setEventAllDay(e.target.checked)}
+                  className="rounded text-indigo-600"
+                />
+                終日予定にする
+              </label>
+              {!eventAllDay && (
+                <div className="grid grid-cols-2 gap-3">
+                  <div>
+                    <label className="block font-bold text-slate-700 mb-1">開始時刻</label>
+                    <input
+                      type="time"
+                      value={eventStartTime}
+                      onChange={(e) => setEventStartTime(e.target.value)}
+                      className="w-full px-3 py-2 border border-slate-200 rounded-xl focus:outline-none focus:ring-2 focus:ring-indigo-500"
+                    />
+                  </div>
+                  <div>
+                    <label className="block font-bold text-slate-700 mb-1">終了時刻</label>
+                    <input
+                      type="time"
+                      value={eventEndTime}
+                      onChange={(e) => setEventEndTime(e.target.value)}
+                      className="w-full px-3 py-2 border border-slate-200 rounded-xl focus:outline-none focus:ring-2 focus:ring-indigo-500"
+                    />
+                  </div>
+                </div>
+              )}
+              <div>
+                <label className="block font-bold text-slate-700 mb-1">メモ</label>
+                <textarea
+                  rows={4}
+                  value={eventMemo}
+                  onChange={(e) => setEventMemo(e.target.value)}
+                  className="w-full px-3 py-2 border border-slate-200 rounded-xl focus:outline-none focus:ring-2 focus:ring-indigo-500"
+                />
+              </div>
+              <div className="pt-2 flex justify-end gap-2">
+                <button
+                  type="button"
+                  onClick={() => setIsQuickEventOpen(false)}
+                  className="px-4 py-2 rounded-xl font-bold text-slate-600 bg-slate-100 hover:bg-slate-200 cursor-pointer"
+                >
+                  キャンセル
+                </button>
+                <button
+                  type="submit"
+                  disabled={isSavingEvent}
+                  className="px-4 py-2 rounded-xl font-bold text-white bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 cursor-pointer inline-flex items-center gap-1.5"
+                >
+                  {isSavingEvent && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
+                  カレンダーへ登録
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {/* ローカルキャッシュ消去確認モーダル */}
+      {isClearConfirmOpen && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-900/50 backdrop-blur-xs"
+          onClick={() => setIsClearConfirmOpen(false)}
+        >
+          <div
+            className="bg-white rounded-2xl max-w-sm w-full p-5 shadow-2xl border border-slate-200 space-y-4"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <h4 className="font-bold text-slate-900 text-sm flex items-center gap-2">
+              <Trash2 className="w-4 h-4 text-rose-600" />
+              端末内のメールデータを消去しますか？
+            </h4>
+            <p className="text-xs text-slate-600 leading-relaxed">
+              このブラウザ（IndexedDB）に保存されているメール一覧・本文・既読状態をすべて削除します。メールサーバー上の元メールは一切削除されません。
+            </p>
+            <div className="flex justify-end gap-2">
+              <button
+                type="button"
+                onClick={() => setIsClearConfirmOpen(false)}
+                className="px-3.5 py-2 rounded-xl text-xs font-bold text-slate-600 bg-slate-100 hover:bg-slate-200 cursor-pointer"
+              >
+                キャンセル
+              </button>
+              <button
+                type="button"
+                onClick={handleClearLocalCache}
+                className="px-3.5 py-2 rounded-xl text-xs font-bold text-white bg-rose-600 hover:bg-rose-700 cursor-pointer"
+              >
+                消去する
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+};

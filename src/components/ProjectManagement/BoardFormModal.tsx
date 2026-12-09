@@ -24,6 +24,7 @@ import {
   ProjectColumnKind,
 } from '../../types/project';
 import { getAvatarUrl, handleAvatarError } from '../../utils/avatar';
+import { normalizeBoardColumns } from './projectColumnUtils';
 
 interface BoardFormModalProps {
   isOpen: boolean;
@@ -95,9 +96,9 @@ export const BoardFormModal: React.FC<BoardFormModalProps> = ({
   });
   const [columns, setColumns] = useState<ProjectBoardColumn[]>(() => {
     if (editingBoard?.columns?.length) {
-      return editingBoard.columns.map((c, idx) => ({ ...c, sortOrder: idx + 1 }));
+      return normalizeBoardColumns(editingBoard.columns);
     }
-    return DEFAULT_TEAM_COLS.map(c => ({ ...c }));
+    return normalizeBoardColumns(DEFAULT_TEAM_COLS.map(c => ({ ...c })));
   });
   const [color, setColor] = useState(editingBoard?.color || 'indigo');
   const [isPinned, setIsPinned] = useState(Boolean(editingBoard?.isPinned));
@@ -176,28 +177,49 @@ export const BoardFormModal: React.FC<BoardFormModalProps> = ({
     }
   };
 
-  // カンバン列編集ハンドラ
+  // カンバン列編集ハンドラ（完了列は末尾に1列固定・進行列と資料列は自由に編集可能）
   const handleAddColumn = () => {
-    setColumns(prev => [
-      ...prev,
-      {
+    setColumns(prev => {
+      const doneIdx = prev.findIndex(c => c.kind === 'done');
+      const newCol: ProjectBoardColumn = {
         id: `col-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`,
         title: '新しい列',
         kind: 'todo',
         color: 'slate',
         sortOrder: prev.length + 1,
-      },
-    ]);
+      };
+      if (doneIdx >= 0) {
+        const next = [...prev.slice(0, doneIdx), newCol, ...prev.slice(doneIdx)];
+        return next.map((c, i) => ({ ...c, sortOrder: i + 1 }));
+      }
+      return normalizeBoardColumns([...prev, newCol]);
+    });
   };
 
   const handleUpdateColumn = (idx: number, patch: Partial<ProjectBoardColumn>) => {
-    setColumns(prev => prev.map((c, i) => (i === idx ? { ...c, ...patch } : c)));
+    setColumns(prev => {
+      const target = prev[idx];
+      if (!target) return prev;
+      // 完了列は種別固定（名称変更のみ許可）
+      if (target.kind === 'done' && patch.kind && patch.kind !== 'done') {
+        return prev;
+      }
+      // 最後の進行列を資料列へ変えないよう保護
+      if (target.kind === 'todo' && patch.kind === 'memo') {
+        const todoCount = prev.filter(c => c.kind === 'todo').length;
+        if (todoCount <= 1) return prev;
+      }
+      const next = prev.map((c, i) => (i === idx ? { ...c, ...patch } : c));
+      return patch.kind ? normalizeBoardColumns(next) : next;
+    });
   };
 
   const handleMoveColumn = (idx: number, delta: -1 | 1) => {
     setColumns(prev => {
       const target = idx + delta;
       if (target < 0 || target >= prev.length) return prev;
+      // 完了列自体は固定、また他列を完了列より後ろへ移動不可
+      if (prev[idx]?.kind === 'done' || prev[target]?.kind === 'done') return prev;
       const copy = [...prev];
       const [item] = copy.splice(idx, 1);
       copy.splice(target, 0, item);
@@ -206,8 +228,14 @@ export const BoardFormModal: React.FC<BoardFormModalProps> = ({
   };
 
   const handleRemoveColumn = (idx: number) => {
-    if (columns.length <= 1) return;
-    setColumns(prev => prev.filter((_, i) => i !== idx).map((c, i) => ({ ...c, sortOrder: i + 1 })));
+    setColumns(prev => {
+      const target = prev[idx];
+      if (!target || target.kind === 'done') return prev;
+      if (target.kind === 'todo' && prev.filter(c => c.kind === 'todo').length <= 1) {
+        return prev;
+      }
+      return prev.filter((_, i) => i !== idx).map((c, i) => ({ ...c, sortOrder: i + 1 }));
+    });
   };
 
   const handleSubmit = async (e: React.FormEvent) => {
@@ -217,12 +245,13 @@ export const BoardFormModal: React.FC<BoardFormModalProps> = ({
       setErrorMsg('ボード名を入力してください');
       return;
     }
-    const sanitizedColumns = columns
-      .map((c, idx) => ({
+    const sanitizedColumns = normalizeBoardColumns(
+      columns.map((c, idx) => ({
         ...c,
         title: c.title.trim() || `列 ${idx + 1}`,
         sortOrder: idx + 1,
-      }));
+      }))
+    );
 
     const ownerForSave = String(editingBoard?.ownerId || currentUser?.id || '');
     const finalMemberIds =
@@ -543,52 +572,79 @@ export const BoardFormModal: React.FC<BoardFormModalProps> = ({
 
             {showColumnEditor && (
               <div className="mt-2.5 space-y-2 p-3 rounded-lg bg-slate-50 border border-slate-200">
-                {columns.map((col, idx) => (
-                  <div key={col.id} className="flex items-center gap-2">
-                    <input
-                      type="text"
-                      value={col.title}
-                      onChange={e => handleUpdateColumn(idx, { title: e.target.value })}
-                      className="flex-1 px-2.5 py-1.5 text-xs bg-white border border-slate-300 rounded-md focus:outline-none focus:border-indigo-500"
-                    />
-                    <select
-                      value={col.kind}
-                      onChange={e => handleUpdateColumn(idx, { kind: e.target.value as ProjectColumnKind })}
-                      className="px-2 py-1.5 text-xs bg-white border border-slate-300 rounded-md"
-                    >
-                      <option value="memo">資料カテゴリ（1行目）</option>
-                      <option value="todo">進行・Todo列（2行目）</option>
-                      <option value="done">完了列（2行目・折畳み）</option>
-                    </select>
-                    <button
-                      type="button"
-                      onClick={() => handleMoveColumn(idx, -1)}
-                      disabled={idx === 0}
-                      className="p-1.5 rounded border border-slate-200 bg-white text-slate-500 hover:text-slate-800 disabled:opacity-30 cursor-pointer"
-                      title="上へ"
-                    >
-                      <ArrowUp className="w-3 h-3" />
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => handleMoveColumn(idx, 1)}
-                      disabled={idx === columns.length - 1}
-                      className="p-1.5 rounded border border-slate-200 bg-white text-slate-500 hover:text-slate-800 disabled:opacity-30 cursor-pointer"
-                      title="下へ"
-                    >
-                      <ArrowDown className="w-3 h-3" />
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => handleRemoveColumn(idx)}
-                      disabled={columns.length <= 1}
-                      className="p-1.5 rounded border border-slate-200 bg-white text-slate-400 hover:text-rose-600 disabled:opacity-30 cursor-pointer"
-                      title="列を削除"
-                    >
-                      <X className="w-3 h-3" />
-                    </button>
-                  </div>
-                ))}
+                <p className="text-[11px] text-slate-500">
+                  進行列（やること・対応中など）は自由に追加・変更できます。「完了」列は操作統一のため各ボード右端に1列固定されます（名称変更は可）。
+                </p>
+                {(() => {
+                  const todoColCount = columns.filter(c => c.kind === 'todo').length;
+                  return columns.map((col, idx) => {
+                    const isDone = col.kind === 'done';
+                    const isOnlyTodo = col.kind === 'todo' && todoColCount <= 1;
+                    const nextIsDone = columns[idx + 1]?.kind === 'done';
+                    return (
+                      <div key={col.id} className="flex items-center gap-2">
+                        <input
+                          type="text"
+                          value={col.title}
+                          onChange={e => handleUpdateColumn(idx, { title: e.target.value })}
+                          className="flex-1 px-2.5 py-1.5 text-xs bg-white border border-slate-300 rounded-md focus:outline-none focus:border-indigo-500"
+                        />
+                        {isDone ? (
+                          <span
+                            className="px-2.5 py-1.5 text-xs font-semibold bg-emerald-50 text-emerald-700 border border-emerald-200 rounded-md whitespace-nowrap"
+                            title="完了列は各ボード右端に1列固定です"
+                          >
+                            完了列（右端固定）
+                          </span>
+                        ) : (
+                          <select
+                            value={col.kind}
+                            onChange={e => handleUpdateColumn(idx, { kind: e.target.value as ProjectColumnKind })}
+                            className="px-2 py-1.5 text-xs bg-white border border-slate-300 rounded-md"
+                          >
+                            <option value="memo" disabled={isOnlyTodo}>
+                              資料カテゴリ（1行目）
+                            </option>
+                            <option value="todo">進行・Todo列（2行目）</option>
+                          </select>
+                        )}
+                        <button
+                          type="button"
+                          onClick={() => handleMoveColumn(idx, -1)}
+                          disabled={isDone || idx === 0}
+                          className="p-1.5 rounded border border-slate-200 bg-white text-slate-500 hover:text-slate-800 disabled:opacity-30 cursor-pointer"
+                          title={isDone ? '完了列は右端固定です' : '上へ'}
+                        >
+                          <ArrowUp className="w-3 h-3" />
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => handleMoveColumn(idx, 1)}
+                          disabled={isDone || idx === columns.length - 1 || nextIsDone}
+                          className="p-1.5 rounded border border-slate-200 bg-white text-slate-500 hover:text-slate-800 disabled:opacity-30 cursor-pointer"
+                          title={isDone ? '完了列は右端固定です' : '下へ'}
+                        >
+                          <ArrowDown className="w-3 h-3" />
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => handleRemoveColumn(idx)}
+                          disabled={isDone || isOnlyTodo}
+                          className="p-1.5 rounded border border-slate-200 bg-white text-slate-400 hover:text-rose-600 disabled:opacity-30 cursor-pointer"
+                          title={
+                            isDone
+                              ? '完了列はボードに1列固定のため削除できません'
+                              : isOnlyTodo
+                              ? '進行列は最低1列必要なため削除できません'
+                              : '列を削除'
+                          }
+                        >
+                          <X className="w-3 h-3" />
+                        </button>
+                      </div>
+                    );
+                  });
+                })()}
                 <button
                   type="button"
                   onClick={handleAddColumn}

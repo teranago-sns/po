@@ -1,0 +1,170 @@
+/**
+ * 個人メール閲覧機能（Phase 1: 受信・閲覧・ローカルIndexedDB保存）型定義
+ * すべてのメール本文・ヘッダー・添付ファイルはサーバーDB/ディスクへ一切保存せず、
+ * 端末ブラウザの IndexedDB のみにユーザー単位で保存する設計。
+ */
+
+export type MailReceiveProtocol = 'pop3' | 'imap';
+
+export interface MailServerProfile {
+  id: string;
+  name: string;
+  protocol: MailReceiveProtocol;
+  receiveHost: string;
+  receivePort: number;
+  receiveSecure: boolean; // true: SSL/TLS (POP3S 995 / IMAPS 993), false: STARTTLS/平文
+  /** 将来の送信機能拡張（Phase 2）に向けたSMTP設定（任意） */
+  smtpHost?: string;
+  smtpPort?: number;
+  smtpSecure?: boolean;
+  /** POP3サーバーからの削除はシステム仕様上常に禁止（読み取り専用） */
+  readOnly: true;
+  isDefault?: boolean;
+  isActive: boolean;
+  notes?: string;
+  createdAt?: string;
+  updatedAt?: string;
+}
+
+export interface MailServerProfileDraft {
+  name: string;
+  protocol: MailReceiveProtocol;
+  receiveHost: string;
+  receivePort: number;
+  receiveSecure: boolean;
+  smtpHost: string;
+  smtpPort: number;
+  smtpSecure: boolean;
+  isDefault: boolean;
+  isActive: boolean;
+  notes: string;
+}
+
+export interface AdminMemberMailAccount {
+  id: string;
+  userId: string;
+  serverId: string;
+  serverName?: string;
+  protocol?: MailReceiveProtocol;
+  mailUser: string;
+  displayEmail?: string;
+  hasPassword: boolean;
+  passwordUpdatedAt?: string | null;
+  isEnabled: boolean;
+  lastTestedAt?: string | null;
+  lastTestStatus?: 'success' | 'error' | null;
+  lastTestMessage?: string | null;
+  createdAt?: string;
+  updatedAt?: string;
+}
+
+export interface PersonalMailMyAccount {
+  accountId: string;
+  serverId: string;
+  serverName: string;
+  protocol: MailReceiveProtocol;
+  mailUser: string;
+  displayEmail: string;
+  isEnabled: boolean;
+}
+
+export interface PersonalMailStatusResponse {
+  assigned: boolean;
+  isEnabled: boolean;
+  account?: PersonalMailMyAccount | null;
+  backendAvailable?: boolean;
+}
+
+export interface MailAddressItem {
+  name?: string;
+  address: string;
+}
+
+export interface MailAttachmentMeta {
+  index: number;
+  filename: string;
+  contentType: string;
+  size: number;
+  contentId?: string;
+  isInline?: boolean;
+}
+
+/** サーバー中継API（sync-headers）から返却されるヘッダー情報 */
+export interface PersonalMailHeaderPayload {
+  uidl: string;
+  messageId?: string;
+  subject: string;
+  from: MailAddressItem[];
+  fromText: string;
+  to: MailAddressItem[];
+  toText: string;
+  cc?: MailAddressItem[];
+  ccText?: string;
+  date: string; // ISO 8601 (JST +09:00 推奨)
+  size?: number;
+  hasAttachments?: boolean;
+}
+
+/** サーバー中継API（message）から返却される本文情報 */
+export interface PersonalMailBodyPayload {
+  uidl: string;
+  messageId?: string;
+  subject: string;
+  from: MailAddressItem[];
+  fromText: string;
+  to: MailAddressItem[];
+  toText: string;
+  cc?: MailAddressItem[];
+  ccText?: string;
+  replyTo?: MailAddressItem[];
+  date: string;
+  textBody: string;
+  htmlBody?: string;
+  attachments: MailAttachmentMeta[];
+}
+
+/** ブラウザ IndexedDB に保存されるローカルメールレコード */
+export interface LocalPersonalMailRecord {
+  /** IndexedDB主キー: `${userId}::${accountId}::${uidl}` */
+  key: string;
+  userId: string;
+  accountId: string;
+  uidl: string;
+  messageId?: string;
+  subject: string;
+  from: MailAddressItem[];
+  fromText: string;
+  to: MailAddressItem[];
+  toText: string;
+  cc?: MailAddressItem[];
+  ccText?: string;
+  replyTo?: MailAddressItem[];
+  date: string;
+  timestamp: number;
+  size?: number;
+  hasAttachments: boolean;
+  /** 本文取得済みフラグ */
+  bodyFetched: boolean;
+  textBody?: string;
+  htmlBody?: string;
+  attachments?: MailAttachmentMeta[];
+  /** ローカル既読状態（この端末のみ） */
+  isRead: boolean;
+  /** ローカルスター（重要マーク） */
+  isStarred: boolean;
+  /** ローカル一覧からの非表示（サーバーからは一切削除しない） */
+  isHiddenLocally: boolean;
+  /** サーバー上に既に存在しない（PCのPOP3等で削除済み）フラグ */
+  missingOnServer: boolean;
+  syncedAt: string;
+  bodyFetchedAt?: string;
+}
+
+export interface LocalPersonalMailMeta {
+  /** `${userId}::${accountId}` */
+  key: string;
+  userId: string;
+  accountId: string;
+  lastSyncedAt?: string;
+  lastServerTotalCount?: number;
+}

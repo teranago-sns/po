@@ -14,6 +14,7 @@ import {
 } from 'lucide-react';
 import { User } from '../../types';
 import { ProjectBoard, ProjectCard } from '../../types/project';
+import { getEffectiveCardColumnId, isCardEffectivelyCompleted } from './projectColumnUtils';
 
 interface MyTasksViewProps {
   currentUser: User;
@@ -73,7 +74,7 @@ export const MyTasksView: React.FC<MyTasksViewProps> = ({
   }, [cards, boardMap, myUid]);
 
   const activeTasks = useMemo(() => {
-    return [...myRelevantCards.filter(c => !c.isCompleted)].sort((a, b) => {
+    return [...myRelevantCards.filter(c => !isCardEffectivelyCompleted(boardMap.get(c.projectId), c))].sort((a, b) => {
       const pa = PRIORITY_RANK[a.priority] ?? 3;
       const pb = PRIORITY_RANK[b.priority] ?? 3;
       if (pa !== pb) return pa - pb;
@@ -82,13 +83,13 @@ export const MyTasksView: React.FC<MyTasksViewProps> = ({
       if (!a.dueDate && b.dueDate) return 1;
       return (a.sortOrder || 0) - (b.sortOrder || 0);
     });
-  }, [myRelevantCards]);
+  }, [myRelevantCards, boardMap]);
 
   const completedTasks = useMemo(() => {
-    return [...myRelevantCards.filter(c => c.isCompleted)].sort((a, b) =>
+    return [...myRelevantCards.filter(c => isCardEffectivelyCompleted(boardMap.get(c.projectId), c))].sort((a, b) =>
       (b.completedAt || b.updatedAt || '').localeCompare(a.completedAt || a.updatedAt || '')
     );
-  }, [myRelevantCards]);
+  }, [myRelevantCards, boardMap]);
 
   const overdueList = useMemo(
     () => activeTasks.filter(c => c.dueDate && c.dueDate < todayStr),
@@ -105,11 +106,13 @@ export const MyTasksView: React.FC<MyTasksViewProps> = ({
 
   const renderTaskRow = (card: ProjectCard) => {
     const board = boardMap.get(card.projectId);
-    const colTitle = board?.columns.find(col => col.id === card.columnId)?.title || '';
+    const isCompleted = isCardEffectivelyCompleted(board, card);
+    const effectiveColId = getEffectiveCardColumnId(board, card);
+    const colTitle = board?.columns.find(col => col.id === effectiveColId)?.title || '';
     const checkTotal = (card.checklist || []).length;
     const checkDone = (card.checklist || []).filter(ch => ch.done).length;
-    const isOverdue = Boolean(!card.isCompleted && card.dueDate && card.dueDate < todayStr);
-    const isToday = Boolean(!card.isCompleted && card.dueDate && card.dueDate === todayStr);
+    const isOverdue = Boolean(!isCompleted && card.dueDate && card.dueDate < todayStr);
+    const isToday = Boolean(!isCompleted && card.dueDate && card.dueDate === todayStr);
 
     return (
       <div
@@ -122,9 +125,9 @@ export const MyTasksView: React.FC<MyTasksViewProps> = ({
             type="button"
             onClick={e => onToggleComplete(card, e)}
             className="mt-0.5 text-slate-400 hover:text-emerald-600 cursor-pointer shrink-0"
-            title={card.isCompleted ? '未完了に戻す' : '完了にする'}
+            title={isCompleted ? '未完了に戻す' : '完了にする'}
           >
-            {card.isCompleted ? (
+            {isCompleted ? (
               <CheckCircle2 className="w-4 h-4 text-emerald-600" />
             ) : (
               <Circle className="w-4 h-4" />
@@ -134,7 +137,7 @@ export const MyTasksView: React.FC<MyTasksViewProps> = ({
           <div className="min-w-0 flex-1">
             <div
               className={`text-sm font-medium break-words ${
-                card.isCompleted ? 'line-through text-slate-400' : 'text-slate-900'
+                isCompleted ? 'line-through text-slate-400' : 'text-slate-900'
               }`}
             >
               {card.title}

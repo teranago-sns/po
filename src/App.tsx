@@ -39,9 +39,12 @@ const FileManager = lazyWithRetry(() => import('./components/FileManager'));
 const DocumentManager = lazyWithRetry(() => import('./components/DocumentManager'));
 const Qualifications = lazyWithRetry(() => import('./components/Qualifications').then(m => ({ default: m.Qualifications })));
 const PhotoReportsTab = lazyWithRetry(() => import('./components/PhotoReportsTab').then(m => ({ default: m.PhotoReportsTab })));
+const PersonalMailView = lazyWithRetry(() => import('./components/PersonalMail/PersonalMailView').then(m => ({ default: m.PersonalMailView })));
 import { SchedulePollModal } from './components/SchedulePollModal';
 import { PersonalSettingsModal, PersonalSettingsFocusSection } from './components/PersonalSettingsModal';
 import { SchedulePoll } from './types/schedulePoll';
+import { PersonalMailMyAccount } from './types/personalMail';
+import { clearAllLocalMailCache, loadLocalMails } from './utils/personalMailDb';
 import { Post, CalendarEvent, WorkflowApplication, User, OfficeMaster, DivisionMaster, PositionMaster, BoardTopic, ChatRoom, ApprovalFlowRule, ApprovalStepConfig, ItemMaster, ApplicationStatus, DailyReport, Memo, SafetyConfirmationEvent, SafetyConfirmationResponse } from './types';
 import { 
   syncUserReadStatusesFromServer, 
@@ -722,6 +725,9 @@ export default function App() {
       }).catch(() => {});
     }
     clearAuthToken();
+    clearAllLocalMailCache().catch(() => {});
+    setPersonalMailAccount(null);
+    setPersonalMailUnreadCount(0);
     setIsAuthenticated(false);
     setShowAuthScreen(true);
     localStorage.removeItem('is_logged_in');
@@ -1238,10 +1244,69 @@ export default function App() {
     };
   }, [isAuthenticated, userState?.id, userState?.preferences?.menuVisibility?.qualifications]);
 
+  // 個人メール割り当て状況（割り当て済みのメンバーにのみサイドバー「メール」メニューを表示）
+  const [personalMailAccount, setPersonalMailAccount] = useState<PersonalMailMyAccount | null>(null);
+  const [personalMailUnreadCount, setPersonalMailUnreadCount] = useState<number>(0);
+
+  useEffect(() => {
+    let cancelled = false;
+    if (!isAuthenticated || !userState?.id || impersonatorAdmin) {
+      setPersonalMailAccount(null);
+      setPersonalMailUnreadCount(0);
+      return;
+    }
+
+    const fetchMailStatus = async () => {
+      try {
+        const res = await fetch(`${API_BASE_URL}/personal-mail/me/status`);
+        if (!res.ok) {
+          // 404（バックエンド未適用）や未権限時は静かに非表示とする
+          if (!cancelled) {
+            setPersonalMailAccount(null);
+            setPersonalMailUnreadCount(0);
+          }
+          return;
+        }
+        const data = await res.json().catch(() => null);
+        if (cancelled) return;
+        if (data && data.assigned && data.isEnabled && data.account) {
+          const acc = data.account as PersonalMailMyAccount;
+          setPersonalMailAccount(acc);
+          // 端末のIndexedDBキャッシュから初期未読件数を復元
+          const cached = await loadLocalMails(String(userState.id), acc.accountId);
+          if (!cancelled) {
+            setPersonalMailUnreadCount(cached.filter((m) => !m.isHiddenLocally && !m.isRead).length);
+          }
+        } else {
+          setPersonalMailAccount(null);
+          setPersonalMailUnreadCount(0);
+        }
+      } catch {
+        if (!cancelled) {
+          setPersonalMailAccount(null);
+          setPersonalMailUnreadCount(0);
+        }
+      }
+    };
+
+    fetchMailStatus();
+    const handleConfigUpdated = () => {
+      fetchMailStatus();
+    };
+    window.addEventListener('personal_mail_config_updated', handleConfigUpdated);
+    return () => {
+      cancelled = true;
+      window.removeEventListener('personal_mail_config_updated', handleConfigUpdated);
+    };
+  }, [isAuthenticated, userState?.id, impersonatorAdmin]);
+
   // サイドバー用の未読バッジ集計（既読データ同期完了後に確定表示し、現在開いている自動既読対象タブの1フレーム点滅を防止）
   const sidebarUnreadCounts = useMemo(() => {
     if (!userState || !isUserReadStatusSynced(userState.id)) {
-      return qualificationAlertCount > 0 ? { qualifications: qualificationAlertCount } : {};
+      return {
+        ...(qualificationAlertCount > 0 ? { qualifications: qualificationAlertCount } : {}),
+        ...(personalMailUnreadCount > 0 ? { mail: personalMailUnreadCount } : {}),
+      };
     }
     const notifs = getUnreadNotifications({
       user: userState,
@@ -1258,6 +1323,7 @@ export default function App() {
     return {
       chat: notifs.filter((n) => n.type === 'chat').length,
       memo: activeTab === 'memo' ? 0 : notifs.filter((n) => n.type === 'memo').length,
+      mail: personalMailUnreadCount,
       workflow: activeTab === 'workflow' ? 0 : notifs.filter((n) => n.type === 'workflow').length,
       board: activeTab === 'board' ? 0 : notifs.filter((n) => n.type === 'board').length,
       event: (activeTab === 'calendar' || activeTab === 'inspection_scheduler') ? 0 : notifs.filter((n) => n.type === 'event').length,
@@ -1266,7 +1332,7 @@ export default function App() {
       project: notifs.filter((n) => n.type === 'project').length,
       qualifications: qualificationAlertCount,
     };
-  }, [userState, activeTab, memos, applications, topics, events, chatRooms, reports, safetyEvents, safetyResponses, projectTasks, notificationSyncTick, qualificationAlertCount]);
+  }, [userState, activeTab, memos, applications, topics, events, chatRooms, reports, safetyEvents, safetyResponses, projectTasks, notificationSyncTick, qualificationAlertCount, personalMailUnreadCount]);
 
   // カレンダー予定の更新処理実行中フラグ（更新処理中のポーリングによる古いデータ上書きを防止）
   const isUpdatingCalendarEventsRef = useRef(false);
@@ -4525,6 +4591,7 @@ export default function App() {
                 setIsChangelogModalOpen(true);
                 setIsMobileMenuOpen(false);
               }}
+              hasPersonalMailAccount={Boolean(personalMailAccount?.isEnabled && !impersonatorAdmin)}
               className="bg-white flex flex-col gap-6"
             />
             <div className="mt-auto pt-3 border-t border-slate-100 flex items-center justify-between text-[10px] text-slate-400">
@@ -4566,6 +4633,7 @@ export default function App() {
               pendingPollCount={pendingSchedulePolls.length}
               onOpenSchedulePollModal={() => setShowSchedulePollModal(true)}
               onOpenChangelogModal={() => setIsChangelogModalOpen(true)}
+              hasPersonalMailAccount={Boolean(personalMailAccount?.isEnabled && !impersonatorAdmin)}
               onCollapse={() => handleToggleSidebarCollapse(true)}
             />
           </aside>
@@ -4923,6 +4991,16 @@ export default function App() {
               projectSummary={projectSummary}
               isProjectSummaryLoading={isProjectSummaryLoading}
               onUpdateProjectSummary={setProjectSummary}
+            />
+          )}
+          {activeTab === 'mail' && (
+            <PersonalMailView
+              currentUser={userState}
+              allUsers={usersList}
+              account={personalMailAccount}
+              impersonatorAdmin={impersonatorAdmin}
+              onAddEvent={handleAddEvent}
+              onUnreadCountChange={setPersonalMailUnreadCount}
             />
           )}
           {activeTab === 'admin' && (

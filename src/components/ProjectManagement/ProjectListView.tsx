@@ -18,6 +18,11 @@ import {
 import { User } from '../../types';
 import { ProjectBoard, ProjectCard } from '../../types/project';
 import { getAvatarUrl, handleAvatarError } from '../../utils/avatar';
+import {
+  getEffectiveCardColumnId,
+  isCardEffectivelyCompleted,
+  normalizeBoardColumns,
+} from './projectColumnUtils';
 
 interface ProjectListViewProps {
   board: ProjectBoard;
@@ -55,17 +60,19 @@ export const ProjectListView: React.FC<ProjectListViewProps> = ({
   const [quickTitle, setQuickTitle] = useState('');
   const [isCreating, setIsCreating] = useState(false);
 
+  const normalizedColumns = useMemo(() => normalizeBoardColumns(board.columns), [board.columns]);
+
   const columnMap = useMemo(() => {
     const map = new Map<string, { title: string; sortOrder: number; kind: string }>();
-    board.columns.forEach((c, idx) => {
+    normalizedColumns.forEach((c, idx) => {
       map.set(c.id, { title: c.title, sortOrder: c.sortOrder ?? idx, kind: c.kind });
     });
     return map;
-  }, [board.columns]);
+  }, [normalizedColumns]);
 
   const taskColumns = useMemo(
-    () => board.columns.filter(c => c.kind !== 'memo'),
-    [board.columns]
+    () => normalizedColumns.filter(c => c.kind !== 'memo'),
+    [normalizedColumns]
   );
 
   const handleToggleSort = (key: SortKey) => {
@@ -118,13 +125,13 @@ export const ProjectListView: React.FC<ProjectListViewProps> = ({
   };
 
   const activeCards = useMemo(
-    () => sortCards(cards.filter(c => c.cardType === 'memo' || !c.isCompleted)),
-    [cards, sortKey, sortDir, columnMap]
+    () => sortCards(cards.filter(c => !isCardEffectivelyCompleted({ columns: normalizedColumns }, c))),
+    [cards, sortKey, sortDir, columnMap, normalizedColumns]
   );
 
   const completedCards = useMemo(
-    () => sortCards(cards.filter(c => c.cardType !== 'memo' && c.isCompleted)),
-    [cards, sortKey, sortDir, columnMap]
+    () => sortCards(cards.filter(c => isCardEffectivelyCompleted({ columns: normalizedColumns }, c))),
+    [cards, sortKey, sortDir, columnMap, normalizedColumns]
   );
 
   const handleQuickSubmit = async (e: React.FormEvent) => {
@@ -141,17 +148,19 @@ export const ProjectListView: React.FC<ProjectListViewProps> = ({
   };
 
   const renderRow = (card: ProjectCard) => {
+    const isCompleted = isCardEffectivelyCompleted({ columns: normalizedColumns }, card);
+    const effectiveColId = getEffectiveCardColumnId({ columns: normalizedColumns }, card);
     const checkTotal = (card.checklist || []).length;
     const checkDone = (card.checklist || []).filter(c => c.done).length;
-    const isOverdue = Boolean(!card.isCompleted && card.cardType !== 'memo' && card.dueDate && card.dueDate < todayStr);
-    const isTodayDue = Boolean(!card.isCompleted && card.cardType !== 'memo' && card.dueDate && card.dueDate === todayStr);
+    const isOverdue = Boolean(!isCompleted && card.cardType !== 'memo' && card.dueDate && card.dueDate < todayStr);
+    const isTodayDue = Boolean(!isCompleted && card.cardType !== 'memo' && card.dueDate && card.dueDate === todayStr);
 
     return (
       <tr
         key={card.id}
         onClick={() => onSelectCard(card)}
         className={`border-b border-slate-100 hover:bg-indigo-50/35 transition-colors cursor-pointer ${
-          card.isCompleted ? 'bg-slate-50/50 text-slate-400' : 'bg-white'
+          isCompleted ? 'bg-slate-50/50 text-slate-400' : 'bg-white'
         }`}
       >
         <td className="py-2.5 pl-4 pr-2 w-9 align-middle">
@@ -162,9 +171,9 @@ export const ProjectListView: React.FC<ProjectListViewProps> = ({
               type="button"
               onClick={e => onToggleComplete(card, e)}
               className="text-slate-400 hover:text-emerald-600 cursor-pointer flex items-center"
-              title={card.isCompleted ? '未完了に戻す' : '完了にする'}
+              title={isCompleted ? '未完了に戻す' : '完了にする'}
             >
-              {card.isCompleted ? (
+              {isCompleted ? (
                 <CheckCircle2 className="w-4 h-4 text-emerald-600" />
               ) : (
                 <Circle className="w-4 h-4" />
@@ -178,7 +187,7 @@ export const ProjectListView: React.FC<ProjectListViewProps> = ({
             {card.isPinned && <Pin className="w-3.5 h-3.5 text-amber-500 shrink-0" />}
             <span
               className={`text-sm font-medium truncate ${
-                card.isCompleted ? 'line-through text-slate-400' : 'text-slate-900'
+                isCompleted ? 'line-through text-slate-400' : 'text-slate-900'
               }`}
             >
               {card.title}
@@ -232,7 +241,7 @@ export const ProjectListView: React.FC<ProjectListViewProps> = ({
             </span>
           ) : (
             <select
-              value={card.columnId}
+              value={effectiveColId}
               onChange={e => onMoveColumn(card, e.target.value)}
               className="w-full px-2 py-1 text-xs border border-slate-200 rounded-md bg-white text-slate-700 cursor-pointer"
             >
