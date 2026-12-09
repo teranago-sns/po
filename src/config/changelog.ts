@@ -18,6 +18,13 @@ export interface ChangelogEntry {
 
 export const APP_CHANGELOG: ChangelogEntry[] = [
   {
+    version: 'v2026.12.09 #8 (JST)',
+    dateTime: '2026-12-09 16:03 (JST)',
+    items: [
+      '個人メールの既読・スター・除外の状態（メール本文・件名・添付を含まないUIDL単位のフラグのみ）を端末間で軽量同期できるようになりました。PC・スマホ間やログアウト後の再ログイン時にも整理状態が引き継がれます。',
+    ],
+  },
+  {
     version: 'v2026.12.09 #7 (JST)',
     dateTime: '2026-12-09 15:47 (JST)',
     items: [

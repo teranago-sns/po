@@ -33,10 +33,12 @@ import {
   LocalPersonalMailRecord,
   MailAttachmentMeta,
   PersonalMailBodyPayload,
+  PersonalMailFlagItem,
   PersonalMailHeaderPayload,
   PersonalMailMyAccount,
 } from '../../types/personalMail';
 import {
+  applyServerMailFlags,
   clearLocalMailCacheForUser,
   loadLocalMailMeta,
   loadLocalMails,
@@ -227,13 +229,112 @@ export const PersonalMailView: React.FC<PersonalMailViewProps> = ({
     };
   }, [revokePreviewBlobUrl]);
 
-  // IndexedDB から既存ローカルキャッシュを即時復元
+  // サーバー同期フラグ（パターンA: UIDLごとの既読・スター・除外のみをサーバーと軽量同期）
+  const serverFlagsMapRef = useRef<Map<string, PersonalMailFlagItem>>(new Map());
+  const flagSyncSupportedRef = useRef<boolean>(true);
+
+  const pushMailFlagsToServer = useCallback(
+    async (items: PersonalMailFlagItem[]) => {
+      if (!account || !accountId || impersonatorAdmin || !flagSyncSupportedRef.current || items.length === 0) {
+        return;
+      }
+      // ローカルメモリマップへ即時反映
+      for (const item of items) {
+        if (!item.isRead && !item.isStarred && !item.isExcluded) {
+          serverFlagsMapRef.current.delete(item.uidl);
+        } else {
+          serverFlagsMapRef.current.set(item.uidl, item);
+        }
+      }
+      try {
+        const res = await fetch(`${API_BASE_URL}/personal-mail/me/flags`, {
+          method: 'PUT',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ items }),
+        });
+        if (res.status === 404) {
+          flagSyncSupportedRef.current = false;
+        }
+      } catch {
+        // 通信一時エラー時は端末ローカル状態を維持し、次回同期時に再整合
+      }
+    },
+    [account, accountId, impersonatorAdmin]
+  );
+
+  const fetchAndApplyServerFlags = useCallback(
+    async (currentLocalMails?: LocalPersonalMailRecord[]) => {
+      if (!account || !accountId || impersonatorAdmin || !flagSyncSupportedRef.current) {
+        return null;
+      }
+      try {
+        const res = await fetch(`${API_BASE_URL}/personal-mail/me/flags`);
+        if (res.status === 404) {
+          flagSyncSupportedRef.current = false;
+          return null;
+        }
+        if (!res.ok) return null;
+        const data = await res.json().catch(() => null);
+        if (!data || !Array.isArray(data.flags)) return null;
+
+        const nextMap = new Map<string, PersonalMailFlagItem>();
+        for (const raw of data.flags) {
+          const uidl = String(raw?.uidl || '').trim();
+          if (!uidl) continue;
+          const item: PersonalMailFlagItem = {
+            uidl,
+            isRead: Boolean(raw.isRead),
+            isStarred: Boolean(raw.isStarred),
+            isExcluded: Boolean(raw.isExcluded),
+            updatedAt: raw.updatedAt,
+          };
+          if (item.isRead || item.isStarred || item.isExcluded) {
+            nextMap.set(uidl, item);
+          }
+        }
+
+        // サーバー側が初回（0件）かつ端末側に既にローカルフラグがある場合は移行アップロードして保護
+        const baseList = currentLocalMails ?? (await loadLocalMails(userId, accountId));
+        if (nextMap.size === 0 && baseList.length > 0) {
+          const localFlagged: PersonalMailFlagItem[] = baseList
+            .filter((m) => m.isRead || m.isStarred || m.isHiddenLocally)
+            .slice(0, 500)
+            .map((m) => ({
+              uidl: m.uidl,
+              isRead: m.isRead,
+              isStarred: m.isStarred,
+              isExcluded: m.isHiddenLocally,
+            }));
+          if (localFlagged.length > 0) {
+            for (const item of localFlagged) {
+              nextMap.set(item.uidl, item);
+            }
+            serverFlagsMapRef.current = nextMap;
+            pushMailFlagsToServer(localFlagged);
+            return baseList;
+          }
+        }
+
+        serverFlagsMapRef.current = nextMap;
+        const syncedList = await applyServerMailFlags(userId, accountId, nextMap);
+        return syncedList;
+      } catch {
+        return null;
+      }
+    },
+    [account, accountId, impersonatorAdmin, userId, pushMailFlagsToServer]
+  );
+
+  // IndexedDB から既存ローカルキャッシュを即時復元し、続けてサーバー同期フラグを反映
   useEffect(() => {
     let cancelled = false;
     if (!account || !accountId || impersonatorAdmin) {
       setIsInitialLoading(false);
       return;
     }
+
+    flagSyncSupportedRef.current = true;
+    serverFlagsMapRef.current = new Map();
 
     const hydrate = async () => {
       setIsInitialLoading(true);
@@ -248,14 +349,22 @@ export const PersonalMailView: React.FC<PersonalMailViewProps> = ({
       setUnloadedServerCount(
         typeof meta?.unloadedServerCount === 'number' ? meta.unloadedServerCount : null
       );
-      setIsInitialLoading(false);
+
+      // サーバー同期フラグを取得して反映（初回同期前に serverFlagsMapRef を温めておく）
+      const syncedWithFlags = await fetchAndApplyServerFlags(localList);
+      if (!cancelled && syncedWithFlags) {
+        setMails(syncedWithFlags);
+      }
+      if (!cancelled) {
+        setIsInitialLoading(false);
+      }
     };
 
     hydrate();
     return () => {
       cancelled = true;
     };
-  }, [userId, accountId, account, impersonatorAdmin]);
+  }, [userId, accountId, account, impersonatorAdmin, fetchAndApplyServerFlags]);
 
   // 未読件数を親へ通知
   const visibleMails = useMemo(() => mails.filter((m) => !m.isHiddenLocally), [mails]);
@@ -298,13 +407,17 @@ export const PersonalMailView: React.FC<PersonalMailViewProps> = ({
       const totalCount: number | undefined =
         typeof data.serverTotalCount === 'number' ? data.serverTotalCount : undefined;
 
+      // 他端末での既読・スター・除外変更も同時に最新化
+      await fetchAndApplyServerFlags();
+
       const merged = await mergeSyncedHeaders(
         userId,
         accountId,
         newHeaders,
         activeServerUidls,
         syncedAt,
-        totalCount
+        totalCount,
+        serverFlagsMapRef.current
       );
       setMails(merged);
       setLastSyncedAt(syncedAt);
@@ -328,7 +441,7 @@ export const PersonalMailView: React.FC<PersonalMailViewProps> = ({
     } finally {
       setIsSyncing(false);
     }
-  }, [account, accountId, impersonatorAdmin, isSyncing, isLoadingOlder, mails, userId, showToast]);
+  }, [account, accountId, impersonatorAdmin, isSyncing, isLoadingOlder, mails, userId, showToast, fetchAndApplyServerFlags]);
 
   // 保存済みの中で一番古いメールよりさらに過去の80件を読み込む
   const handleLoadOlderMails = useCallback(async () => {
@@ -377,7 +490,8 @@ export const PersonalMailView: React.FC<PersonalMailViewProps> = ({
         olderHeaders,
         activeServerUidls,
         syncedAt,
-        totalCount
+        totalCount,
+        serverFlagsMapRef.current
       );
       setMails(merged);
       setLastSyncedAt(syncedAt);
@@ -453,6 +567,14 @@ export const PersonalMailView: React.FC<PersonalMailViewProps> = ({
           });
           if (updated) {
             setMails((prev) => prev.map((m) => (m.uidl === mail.uidl ? updated : m)));
+            pushMailFlagsToServer([
+              {
+                uidl: updated.uidl,
+                isRead: updated.isRead,
+                isStarred: updated.isStarred,
+                isExcluded: updated.isHiddenLocally,
+              },
+            ]);
           }
           setBodyFetchError(
             'このメールは本文受信前にPCのメールソフト等でサーバーから削除されたため、本文を取得できませんでした。'
@@ -470,6 +592,14 @@ export const PersonalMailView: React.FC<PersonalMailViewProps> = ({
         if (saved) {
           setMails((prev) => prev.map((m) => (m.uidl === mail.uidl ? saved : m)));
           setViewFormat(saved.htmlBody ? 'html' : 'text');
+          pushMailFlagsToServer([
+            {
+              uidl: saved.uidl,
+              isRead: saved.isRead,
+              isStarred: saved.isStarred,
+              isExcluded: saved.isHiddenLocally,
+            },
+          ]);
         }
       } catch (err: any) {
         setBodyFetchError(err?.message || 'メール本文の読み込みに失敗しました。');
@@ -477,7 +607,7 @@ export const PersonalMailView: React.FC<PersonalMailViewProps> = ({
         setFetchingBodyUidl((curr) => (curr === mail.uidl ? null : curr));
       }
     },
-    [account, accountId, impersonatorAdmin, userId]
+    [account, accountId, impersonatorAdmin, userId, pushMailFlagsToServer]
   );
 
   const handleSelectMail = useCallback(
@@ -493,10 +623,18 @@ export const PersonalMailView: React.FC<PersonalMailViewProps> = ({
         const updated = await patchLocalMailRecord(userId, accountId, mail.uidl, { isRead: true });
         if (updated) {
           setMails((prev) => prev.map((m) => (m.uidl === mail.uidl ? updated : m)));
+          pushMailFlagsToServer([
+            {
+              uidl: updated.uidl,
+              isRead: updated.isRead,
+              isStarred: updated.isStarred,
+              isExcluded: updated.isHiddenLocally,
+            },
+          ]);
         }
       }
     },
-    [fetchMailBody, userId, accountId]
+    [fetchMailBody, userId, accountId, pushMailFlagsToServer]
   );
 
   const handleToggleRead = async (mail: LocalPersonalMailRecord) => {
@@ -504,6 +642,14 @@ export const PersonalMailView: React.FC<PersonalMailViewProps> = ({
     const updated = await patchLocalMailRecord(userId, accountId, mail.uidl, { isRead: nextRead });
     if (updated) {
       setMails((prev) => prev.map((m) => (m.uidl === mail.uidl ? updated : m)));
+      pushMailFlagsToServer([
+        {
+          uidl: updated.uidl,
+          isRead: updated.isRead,
+          isStarred: updated.isStarred,
+          isExcluded: updated.isHiddenLocally,
+        },
+      ]);
     }
   };
 
@@ -513,6 +659,14 @@ export const PersonalMailView: React.FC<PersonalMailViewProps> = ({
     const updated = await patchLocalMailRecord(userId, accountId, mail.uidl, { isStarred: nextStar });
     if (updated) {
       setMails((prev) => prev.map((m) => (m.uidl === mail.uidl ? updated : m)));
+      pushMailFlagsToServer([
+        {
+          uidl: updated.uidl,
+          isRead: updated.isRead,
+          isStarred: updated.isStarred,
+          isExcluded: updated.isHiddenLocally,
+        },
+      ]);
     }
   };
 
@@ -525,6 +679,14 @@ export const PersonalMailView: React.FC<PersonalMailViewProps> = ({
     });
     if (updated) {
       setMails((prev) => prev.map((m) => (m.uidl === mail.uidl ? updated : m)));
+      pushMailFlagsToServer([
+        {
+          uidl: updated.uidl,
+          isRead: updated.isRead,
+          isStarred: updated.isStarred,
+          isExcluded: updated.isHiddenLocally,
+        },
+      ]);
     }
     if (selectedUidl === mail.uidl) {
       setSelectedUidl(null);
@@ -1350,7 +1512,7 @@ export const PersonalMailView: React.FC<PersonalMailViewProps> = ({
       <div className="text-[11px] text-slate-400 flex items-center gap-1.5 px-1">
         <ShieldCheck className="w-3.5 h-3.5 text-emerald-600 shrink-0" />
         <span>
-          メール本文・添付はサーバーへ保存されず、この端末のブラウザ内にのみ保存されます（ログアウト時に自動消去／共用PCでの閲覧はお控えください）。
+          メール本文・添付・件名はサーバーへ保存されず端末内のみに保存されます（既読・スター・除外の状態のみ端末間で同期／ログアウト時に端末内データは自動消去）。
         </span>
       </div>
 
@@ -1520,7 +1682,7 @@ export const PersonalMailView: React.FC<PersonalMailViewProps> = ({
               端末内のメールデータを消去しますか？
             </h4>
             <p className="text-xs text-slate-600 leading-relaxed">
-              このブラウザ（IndexedDB）に保存されているメール一覧・本文・既読状態をすべて削除します。メールサーバー上の元メールは一切削除されません。
+              このブラウザ（IndexedDB）に保存されているメール一覧・本文をすべて削除します。メールサーバー上の元メールおよび端末間同期済みの既読・スター・除外状態は維持されます。
             </p>
             <div className="flex justify-end gap-2">
               <button

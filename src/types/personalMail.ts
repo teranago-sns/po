@@ -162,6 +162,14 @@ export interface LocalPersonalMailRecord {
   bodyFetchedAt?: string;
 }
 
+export interface PersonalMailFlagItem {
+  uidl: string;
+  isRead: boolean;
+  isStarred: boolean;
+  isExcluded: boolean;
+  updatedAt?: string;
+}
+
 export interface LocalPersonalMailMeta {
   /** `${userId}::${accountId}` */
   key: string;

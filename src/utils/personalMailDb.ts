@@ -13,6 +13,7 @@ import {
   MailAddressInput,
   MailAddressItem,
   PersonalMailBodyPayload,
+  PersonalMailFlagItem,
   PersonalMailHeaderPayload,
 } from '../types/personalMail';
 
@@ -206,7 +207,8 @@ export async function mergeSyncedHeaders(
   newHeaders: PersonalMailHeaderPayload[],
   activeServerUidls: string[],
   syncedAt: string,
-  serverTotalCount?: number
+  serverTotalCount?: number,
+  serverFlagsMap?: Map<string, PersonalMailFlagItem>
 ): Promise<LocalPersonalMailRecord[]> {
   const uid = String(userId);
   const accId = String(accountId);
@@ -264,6 +266,7 @@ export async function mergeSyncedHeaders(
       existingMap.set(uidl, merged);
       updatedRecords.push(merged);
     } else {
+      const serverFlag = serverFlagsMap?.get(uidl);
       const created: LocalPersonalMailRecord = {
         key: buildMailRecordKey(uid, accId, uidl),
         userId: uid,
@@ -282,9 +285,9 @@ export async function mergeSyncedHeaders(
         size: h.size,
         hasAttachments: Boolean(h.hasAttachments),
         bodyFetched: false,
-        isRead: false,
-        isStarred: false,
-        isHiddenLocally: false,
+        isRead: Boolean(serverFlag?.isRead),
+        isStarred: Boolean(serverFlag?.isStarred),
+        isHiddenLocally: Boolean(serverFlag?.isExcluded),
         missingOnServer: false,
         syncedAt,
       };
@@ -477,6 +480,70 @@ export async function patchLocalMailRecord(
     console.warn('[PersonalMailDB] patchLocalMailRecord failed:', err);
     return null;
   }
+}
+
+/** サーバーから取得した既読・スター・除外フラグをローカル保存メールへ一括反映 */
+export async function applyServerMailFlags(
+  userId: string,
+  accountId: string,
+  serverFlagsMap: Map<string, PersonalMailFlagItem>
+): Promise<LocalPersonalMailRecord[]> {
+  const uid = String(userId);
+  const accId = String(accountId);
+  const existing = await loadLocalMails(uid, accId);
+  if (existing.length === 0) return [];
+
+  const changedRecords: LocalPersonalMailRecord[] = [];
+  const nextList = existing.map((rec) => {
+    const flag = serverFlagsMap.get(rec.uidl);
+    const nextRead = Boolean(flag?.isRead);
+    const nextStarred = Boolean(flag?.isStarred);
+    const nextHidden = Boolean(flag?.isExcluded);
+    if (
+      rec.isRead !== nextRead ||
+      rec.isStarred !== nextStarred ||
+      rec.isHiddenLocally !== nextHidden
+    ) {
+      const next: LocalPersonalMailRecord = {
+        ...rec,
+        isRead: nextRead,
+        isStarred: nextStarred,
+        isHiddenLocally: nextHidden,
+      };
+      changedRecords.push(next);
+      return next;
+    }
+    return rec;
+  });
+
+  if (changedRecords.length > 0 && isIndexedDbSupported()) {
+    try {
+      const db = await openMailDb();
+      await new Promise<void>((resolve, reject) => {
+        const tx = db.transaction(STORE_MESSAGES, 'readwrite');
+        const store = tx.objectStore(STORE_MESSAGES);
+        for (const rec of changedRecords) {
+          store.put(rec);
+        }
+        tx.oncomplete = () => {
+          db.close();
+          resolve();
+        };
+        tx.onerror = () => {
+          db.close();
+          reject(tx.error);
+        };
+        tx.onabort = () => {
+          db.close();
+          resolve();
+        };
+      });
+    } catch (err) {
+      console.warn('[PersonalMailDB] applyServerMailFlags failed:', err);
+    }
+  }
+
+  return nextList;
 }
 
 /** 指定ユーザーのローカル保存メール・メタ情報をすべて完全消去 */

@@ -4,10 +4,10 @@
  * その日の何番目のバージョンかを示すデイリー番号 (#1, #2, ...) を更新してください。
  */
 export const APP_VERSION = {
-  version: '2026.12.09.7',
+  version: '2026.12.09.8',
   date: '2026-12-09',
-  releaseNumber: 7,
+  releaseNumber: 8,
   timeZone: 'Asia/Tokyo (JST)',
-  display: 'v2026.12.09 #7 (JST)',
-  description: '個人メール画面の同期・除外通知およびエラー表示を右下フロート表示に変更し、操作時の画面上下ズレを解消'
+  display: 'v2026.12.09 #8 (JST)',
+  description: '個人メールの既読・スター・除外フラグ（本文・件名を含まないUIDL単位の状態のみ）をサーバー経由で端末間同期するパターンAに対応'
 } as const;
