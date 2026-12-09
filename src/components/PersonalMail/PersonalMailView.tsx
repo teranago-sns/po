@@ -24,6 +24,8 @@ import {
   CheckCircle2,
   Info,
   Archive,
+  ArchiveRestore,
+  ChevronDown,
 } from 'lucide-react';
 import { API_BASE_URL } from '../../config/api';
 import { AttachmentFile, CalendarEvent, EventType, User } from '../../types';
@@ -39,6 +41,7 @@ import {
   loadLocalMailMeta,
   loadLocalMails,
   mergeSyncedHeaders,
+  normalizeMailAddressList,
   patchLocalMailRecord,
   saveFetchedMailBody,
 } from '../../utils/personalMailDb';
@@ -115,17 +118,20 @@ function formatMailFullDateJst(iso?: string): string {
 }
 
 function extractSenderDisplay(mail: LocalPersonalMailRecord): string {
-  if (mail.from && mail.from.length > 0) {
-    const primary = mail.from[0];
+  const fromList = normalizeMailAddressList(mail.from, mail.fromText);
+  if (fromList.length > 0) {
+    const primary = fromList[0];
     return primary.name?.trim() || primary.address || mail.fromText || '(差出人不明)';
   }
   return mail.fromText || '(差出人不明)';
 }
 
 function buildSafeMailtoHref(mail: LocalPersonalMailRecord): string | null {
+  const replyList = normalizeMailAddressList(mail.replyTo);
+  const fromList = normalizeMailAddressList(mail.from, mail.fromText);
   const replyAddr =
-    mail.replyTo?.[0]?.address ||
-    mail.from?.[0]?.address ||
+    replyList[0]?.address ||
+    fromList[0]?.address ||
     (mail.fromText.match(/[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}/)?.[0] ?? '');
   if (!replyAddr || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(replyAddr)) {
     return null;
@@ -152,13 +158,15 @@ export const PersonalMailView: React.FC<PersonalMailViewProps> = ({
   const [mails, setMails] = useState<LocalPersonalMailRecord[]>([]);
   const [lastSyncedAt, setLastSyncedAt] = useState<string | null>(null);
   const [serverTotalCount, setServerTotalCount] = useState<number | null>(null);
+  const [unloadedServerCount, setUnloadedServerCount] = useState<number | null>(null);
   const [isInitialLoading, setIsInitialLoading] = useState(true);
   const [isSyncing, setIsSyncing] = useState(false);
+  const [isLoadingOlder, setIsLoadingOlder] = useState(false);
   const [syncError, setSyncError] = useState<string | null>(null);
   const [toast, setToast] = useState<{ type: 'success' | 'info' | 'error'; text: string } | null>(null);
 
   const [searchQuery, setSearchQuery] = useState('');
-  const [filterMode, setFilterMode] = useState<'all' | 'unread' | 'starred' | 'attachments'>('all');
+  const [filterMode, setFilterMode] = useState<'all' | 'starred' | 'attachments' | 'excluded'>('all');
   const [selectedUidl, setSelectedUidl] = useState<string | null>(null);
 
   // 本文取得状態
@@ -190,11 +198,16 @@ export const PersonalMailView: React.FC<PersonalMailViewProps> = ({
   const userId = String(currentUser.id);
   const accountId = account?.accountId || '';
 
+  const toastTimerRef = useRef<number | null>(null);
   const showToast = useCallback((type: 'success' | 'info' | 'error', text: string) => {
     setToast({ type, text });
-    window.setTimeout(() => {
-      setToast((prev) => (prev?.text === text ? null : prev));
-    }, 4000);
+    if (toastTimerRef.current !== null) {
+      window.clearTimeout(toastTimerRef.current);
+    }
+    toastTimerRef.current = window.setTimeout(() => {
+      setToast(null);
+      toastTimerRef.current = null;
+    }, 3500);
   }, []);
 
   // Blob URL クリーンアップ
@@ -208,6 +221,9 @@ export const PersonalMailView: React.FC<PersonalMailViewProps> = ({
   useEffect(() => {
     return () => {
       revokePreviewBlobUrl();
+      if (toastTimerRef.current !== null) {
+        window.clearTimeout(toastTimerRef.current);
+      }
     };
   }, [revokePreviewBlobUrl]);
 
@@ -229,6 +245,9 @@ export const PersonalMailView: React.FC<PersonalMailViewProps> = ({
       setMails(localList);
       setLastSyncedAt(meta?.lastSyncedAt || null);
       setServerTotalCount(typeof meta?.lastServerTotalCount === 'number' ? meta.lastServerTotalCount : null);
+      setUnloadedServerCount(
+        typeof meta?.unloadedServerCount === 'number' ? meta.unloadedServerCount : null
+      );
       setIsInitialLoading(false);
     };
 
@@ -246,9 +265,9 @@ export const PersonalMailView: React.FC<PersonalMailViewProps> = ({
     onUnreadCountChange?.(unreadCount);
   }, [unreadCount, onUnreadCountChange]);
 
-  // 新着ヘッダー同期
+  // 新着ヘッダー同期（新しいメールを確認する専用）
   const handleSyncHeaders = useCallback(async () => {
-    if (!account || !accountId || impersonatorAdmin || isSyncing) return;
+    if (!account || !accountId || impersonatorAdmin || isSyncing || isLoadingOlder) return;
     setIsSyncing(true);
     setSyncError(null);
     try {
@@ -259,6 +278,7 @@ export const PersonalMailView: React.FC<PersonalMailViewProps> = ({
         body: JSON.stringify({
           knownUidls,
           limit: 80,
+          mode: 'new',
         }),
       });
 
@@ -291,6 +311,12 @@ export const PersonalMailView: React.FC<PersonalMailViewProps> = ({
       if (typeof totalCount === 'number') {
         setServerTotalCount(totalCount);
       }
+      const mergedUidls = new Set(merged.map((m) => m.uidl));
+      if (activeServerUidls.length > 0) {
+        setUnloadedServerCount(activeServerUidls.filter((u) => !mergedUidls.has(String(u))).length);
+      } else if (typeof totalCount === 'number') {
+        setUnloadedServerCount(Math.max(0, totalCount - merged.length));
+      }
 
       if (newHeaders.length > 0) {
         showToast('success', `${newHeaders.length}件の新着メールを取り込みました。`);
@@ -302,7 +328,88 @@ export const PersonalMailView: React.FC<PersonalMailViewProps> = ({
     } finally {
       setIsSyncing(false);
     }
-  }, [account, accountId, impersonatorAdmin, isSyncing, mails, userId, showToast]);
+  }, [account, accountId, impersonatorAdmin, isSyncing, isLoadingOlder, mails, userId, showToast]);
+
+  // 保存済みの中で一番古いメールよりさらに過去の80件を読み込む
+  const handleLoadOlderMails = useCallback(async () => {
+    if (!account || !accountId || impersonatorAdmin || isSyncing || isLoadingOlder) return;
+    setIsLoadingOlder(true);
+    setSyncError(null);
+    try {
+      const knownUidls = mails.map((m) => m.uidl);
+      // サーバー上に残っている保存済みメールのうち最古のものを基準にする（無ければ保存済み最古）
+      const activeLoadedMails = mails.filter((m) => !m.missingOnServer);
+      const oldestMail =
+        activeLoadedMails.length > 0
+          ? activeLoadedMails[activeLoadedMails.length - 1]
+          : mails[mails.length - 1];
+
+      const res = await fetch(`${API_BASE_URL}/personal-mail/me/sync-headers`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          knownUidls,
+          limit: 80,
+          mode: 'older',
+          beforeUidl: oldestMail?.uidl || undefined,
+        }),
+      });
+
+      if (res.status === 404) {
+        setSyncError('メール中継APIがまだサーバーへ反映されていません。');
+        return;
+      }
+
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        throw new Error(data.error || `過去メールの読み込みに失敗しました (${res.status})`);
+      }
+
+      const olderHeaders: PersonalMailHeaderPayload[] = Array.isArray(data.headers) ? data.headers : [];
+      const activeServerUidls: string[] = Array.isArray(data.activeServerUidls) ? data.activeServerUidls : [];
+      const syncedAt: string = data.syncedAt || new Date().toISOString();
+      const totalCount: number | undefined =
+        typeof data.serverTotalCount === 'number' ? data.serverTotalCount : undefined;
+
+      const merged = await mergeSyncedHeaders(
+        userId,
+        accountId,
+        olderHeaders,
+        activeServerUidls,
+        syncedAt,
+        totalCount
+      );
+      setMails(merged);
+      setLastSyncedAt(syncedAt);
+      if (typeof totalCount === 'number') {
+        setServerTotalCount(totalCount);
+      }
+
+      const mergedUidls = new Set(merged.map((m) => m.uidl));
+      const nextRemaining =
+        activeServerUidls.length > 0
+          ? activeServerUidls.filter((u) => !mergedUidls.has(String(u))).length
+          : typeof totalCount === 'number'
+          ? Math.max(0, totalCount - merged.length)
+          : 0;
+      setUnloadedServerCount(nextRemaining);
+
+      if (olderHeaders.length > 0) {
+        showToast('success', `過去のメールをさらに ${olderHeaders.length}件 読み込みました。`);
+      } else if (nextRemaining > 0) {
+        showToast(
+          'info',
+          '過去メールの追加取得に失敗しました。サーバー側への過去メール読込対応（mode: "older"）反映後に次の80件を読み込めます。'
+        );
+      } else {
+        showToast('info', 'サーバー上のメールはすべて読み込み済みです。');
+      }
+    } catch (err: any) {
+      setSyncError(err?.message || '過去メールの読み込み中にエラーが発生しました。');
+    } finally {
+      setIsLoadingOlder(false);
+    }
+  }, [account, accountId, impersonatorAdmin, isSyncing, isLoadingOlder, mails, userId, showToast]);
 
   // 初回ロード後、まだ1度も同期していない場合は自動で初回同期を1回実行
   const autoSyncedAccountRef = useRef<string | null>(null);
@@ -409,10 +516,12 @@ export const PersonalMailView: React.FC<PersonalMailViewProps> = ({
     }
   };
 
-  const handleHideLocally = async (mail: LocalPersonalMailRecord) => {
+  const handleToggleExclude = async (mail: LocalPersonalMailRecord, e?: React.MouseEvent) => {
+    if (e) e.stopPropagation();
+    const nextExcluded = !mail.isHiddenLocally;
     const updated = await patchLocalMailRecord(userId, accountId, mail.uidl, {
-      isHiddenLocally: true,
-      isRead: true,
+      isHiddenLocally: nextExcluded,
+      ...(nextExcluded ? { isRead: true } : {}),
     });
     if (updated) {
       setMails((prev) => prev.map((m) => (m.uidl === mail.uidl ? updated : m)));
@@ -420,7 +529,12 @@ export const PersonalMailView: React.FC<PersonalMailViewProps> = ({
     if (selectedUidl === mail.uidl) {
       setSelectedUidl(null);
     }
-    showToast('info', 'この端末の一覧から非表示にしました（メールサーバー上には残ります）。');
+    showToast(
+      'info',
+      nextExcluded
+        ? 'メールを「除外」へ移動しました（メールサーバー上には残ります）。'
+        : 'メールを除外から通常一覧へ戻しました。'
+    );
   };
 
   const handleClearLocalCache = async () => {
@@ -428,6 +542,8 @@ export const PersonalMailView: React.FC<PersonalMailViewProps> = ({
     setMails([]);
     setSelectedUidl(null);
     setLastSyncedAt(null);
+    setServerTotalCount(null);
+    setUnloadedServerCount(null);
     setIsClearConfirmOpen(false);
     showToast('success', 'この端末に保存されていたメールデータをすべて消去しました。');
   };
@@ -552,18 +668,21 @@ export const PersonalMailView: React.FC<PersonalMailViewProps> = ({
     }
   };
 
+  // 除外済み一覧
+  const excludedMails = useMemo(() => mails.filter((m) => m.isHiddenLocally), [mails]);
+
   // 絞り込み一覧
   const filteredMails = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
-    return visibleMails.filter((m) => {
-      if (filterMode === 'unread' && m.isRead) return false;
+    const sourceList = filterMode === 'excluded' ? excludedMails : visibleMails;
+    return sourceList.filter((m) => {
       if (filterMode === 'starred' && !m.isStarred) return false;
       if (filterMode === 'attachments' && !m.hasAttachments) return false;
       if (!q) return true;
       const haystack = [m.subject, m.fromText, m.toText, m.textBody || ''].join(' ').toLowerCase();
       return haystack.includes(q);
     });
-  }, [visibleMails, filterMode, searchQuery]);
+  }, [visibleMails, excludedMails, filterMode, searchQuery]);
 
   // サニタイズ済みHTML（sandboxed iframe srcDoc）
   const sanitizedHtml = useMemo(() => {
@@ -611,6 +730,13 @@ export const PersonalMailView: React.FC<PersonalMailViewProps> = ({
   }
 
   const mailtoHref = selectedMail ? buildSafeMailtoHref(selectedMail) : null;
+  const remainingOlderCount =
+    typeof unloadedServerCount === 'number'
+      ? Math.max(0, unloadedServerCount)
+      : typeof serverTotalCount === 'number'
+      ? Math.max(0, serverTotalCount - mails.length)
+      : 0;
+  const nextBatchCount = Math.min(80, remainingOlderCount || 80);
 
   return (
     <div className="flex-1 min-w-0 flex flex-col gap-3">
@@ -666,46 +792,53 @@ export const PersonalMailView: React.FC<PersonalMailViewProps> = ({
         </div>
       </div>
 
-      {/* トースト・同期エラー */}
-      {toast && (
-        <div
-          className={`rounded-xl border px-4 py-2.5 text-xs font-medium flex items-center justify-between gap-2 ${
-            toast.type === 'success'
-              ? 'bg-emerald-50 border-emerald-200 text-emerald-800'
-              : toast.type === 'error'
-              ? 'bg-rose-50 border-rose-200 text-rose-800'
-              : 'bg-sky-50 border-sky-200 text-sky-800'
-          }`}
-        >
-          <div className="flex items-center gap-2">
-            {toast.type === 'success' ? (
-              <CheckCircle2 className="w-4 h-4 shrink-0" />
-            ) : toast.type === 'error' ? (
-              <AlertTriangle className="w-4 h-4 shrink-0" />
-            ) : (
-              <Info className="w-4 h-4 shrink-0" />
-            )}
-            <span>{toast.text}</span>
-          </div>
-          <button type="button" onClick={() => setToast(null)} className="p-0.5 cursor-pointer">
-            <X className="w-3.5 h-3.5" />
-          </button>
-        </div>
-      )}
-
-      {syncError && (
-        <div className="rounded-xl border border-rose-200 bg-rose-50 px-4 py-3 text-xs text-rose-800 flex items-center justify-between gap-2">
-          <div className="flex items-center gap-2">
-            <AlertTriangle className="w-4 h-4 shrink-0 text-rose-600" />
-            <span>{syncError}</span>
-          </div>
-          <button
-            type="button"
-            onClick={() => setSyncError(null)}
-            className="p-1 hover:bg-rose-100 rounded-lg cursor-pointer"
-          >
-            <X className="w-3.5 h-3.5" />
-          </button>
+      {/* フロート通知（トースト・同期エラー：画面レイアウトを動かさず右下へ浮遊表示） */}
+      {(toast || syncError) && (
+        <div className="fixed bottom-5 right-4 sm:right-6 z-50 flex flex-col gap-2 w-[calc(100%-2rem)] max-w-md pointer-events-none">
+          {syncError && (
+            <div className="pointer-events-auto rounded-xl border border-rose-200 bg-rose-50/95 backdrop-blur-xs px-4 py-3 text-xs text-rose-800 shadow-lg flex items-center justify-between gap-2">
+              <div className="flex items-center gap-2 min-w-0">
+                <AlertTriangle className="w-4 h-4 shrink-0 text-rose-600" />
+                <span className="leading-snug">{syncError}</span>
+              </div>
+              <button
+                type="button"
+                onClick={() => setSyncError(null)}
+                className="p-1 hover:bg-rose-100 rounded-lg cursor-pointer shrink-0"
+              >
+                <X className="w-3.5 h-3.5" />
+              </button>
+            </div>
+          )}
+          {toast && (
+            <div
+              className={`pointer-events-auto rounded-xl border px-4 py-2.5 text-xs font-medium shadow-lg backdrop-blur-xs flex items-center justify-between gap-2 ${
+                toast.type === 'success'
+                  ? 'bg-emerald-50/95 border-emerald-200 text-emerald-800'
+                  : toast.type === 'error'
+                  ? 'bg-rose-50/95 border-rose-200 text-rose-800'
+                  : 'bg-slate-800/95 border-slate-700 text-white'
+              }`}
+            >
+              <div className="flex items-center gap-2 min-w-0">
+                {toast.type === 'success' ? (
+                  <CheckCircle2 className="w-4 h-4 shrink-0 text-emerald-600" />
+                ) : toast.type === 'error' ? (
+                  <AlertTriangle className="w-4 h-4 shrink-0 text-rose-600" />
+                ) : (
+                  <Info className="w-4 h-4 shrink-0 text-sky-300" />
+                )}
+                <span className="leading-snug">{toast.text}</span>
+              </div>
+              <button
+                type="button"
+                onClick={() => setToast(null)}
+                className="p-0.5 opacity-75 hover:opacity-100 cursor-pointer shrink-0"
+              >
+                <X className="w-3.5 h-3.5" />
+              </button>
+            </div>
+          )}
         </div>
       )}
 
@@ -743,16 +876,19 @@ export const PersonalMailView: React.FC<PersonalMailViewProps> = ({
               {(
                 [
                   { id: 'all', label: 'すべて' },
-                  { id: 'unread', label: '未読' },
                   { id: 'starred', label: 'スター' },
                   { id: 'attachments', label: '添付' },
+                  {
+                    id: 'excluded',
+                    label: excludedMails.length > 0 ? `除外 (${excludedMails.length})` : '除外',
+                  },
                 ] as const
               ).map((tab) => (
                 <button
                   key={tab.id}
                   type="button"
                   onClick={() => setFilterMode(tab.id)}
-                  className={`py-1 rounded-md transition-colors cursor-pointer whitespace-nowrap ${
+                  className={`py-1 px-1 rounded-md transition-colors cursor-pointer whitespace-nowrap truncate ${
                     filterMode === tab.id
                       ? 'bg-white text-indigo-700 shadow-2xs'
                       : 'text-slate-600 hover:text-slate-900'
@@ -775,11 +911,13 @@ export const PersonalMailView: React.FC<PersonalMailViewProps> = ({
               <div className="py-16 px-6 text-center space-y-2 text-xs text-slate-400">
                 <Inbox className="w-8 h-8 mx-auto text-slate-300" />
                 <p className="font-medium text-slate-500">
-                  {visibleMails.length === 0
+                  {filterMode === 'excluded'
+                    ? '除外されたメールはありません'
+                    : visibleMails.length === 0
                     ? '受信メールはまだありません'
                     : '条件に一致するメールがありません'}
                 </p>
-                {visibleMails.length === 0 && (
+                {filterMode !== 'excluded' && visibleMails.length === 0 && (
                   <p className="text-[11px]">右上の「新着を確認」を押すとメール一覧を取得します。</p>
                 )}
               </div>
@@ -830,16 +968,38 @@ export const PersonalMailView: React.FC<PersonalMailViewProps> = ({
                       >
                         {mail.subject || '(件名なし)'}
                       </p>
-                      <button
-                        type="button"
-                        onClick={(e) => handleToggleStar(mail, e)}
-                        className={`p-0.5 rounded hover:bg-amber-50 cursor-pointer shrink-0 ${
-                          mail.isStarred ? 'text-amber-500' : 'text-slate-300 hover:text-amber-400'
-                        }`}
-                        title={mail.isStarred ? 'スター解除' : 'スターを付ける'}
-                      >
-                        <Star className={`w-3.5 h-3.5 ${mail.isStarred ? 'fill-amber-400' : ''}`} />
-                      </button>
+                      <div className="flex items-center gap-1 shrink-0">
+                        <button
+                          type="button"
+                          onClick={(e) => handleToggleStar(mail, e)}
+                          className={`p-0.5 rounded hover:bg-amber-50 cursor-pointer ${
+                            mail.isStarred ? 'text-amber-500' : 'text-slate-300 hover:text-amber-400'
+                          }`}
+                          title={mail.isStarred ? 'スター解除' : 'スターを付ける'}
+                        >
+                          <Star className={`w-3.5 h-3.5 ${mail.isStarred ? 'fill-amber-400' : ''}`} />
+                        </button>
+                        <button
+                          type="button"
+                          onClick={(e) => handleToggleExclude(mail, e)}
+                          className={`p-0.5 rounded cursor-pointer transition-colors ${
+                            mail.isHiddenLocally
+                              ? 'text-indigo-500 hover:bg-indigo-50 hover:text-indigo-700'
+                              : 'text-slate-300 hover:bg-slate-200/70 hover:text-slate-700'
+                          }`}
+                          title={
+                            mail.isHiddenLocally
+                              ? '除外を解除して通常一覧へ戻す'
+                              : '除外へ移動（メールサーバー上には残ります）'
+                          }
+                        >
+                          {mail.isHiddenLocally ? (
+                            <ArchiveRestore className="w-3.5 h-3.5" />
+                          ) : (
+                            <Archive className="w-3.5 h-3.5" />
+                          )}
+                        </button>
+                      </div>
                     </div>
 
                     <div className="mt-1 flex items-center gap-1.5 text-[10px] text-slate-400">
@@ -856,6 +1016,36 @@ export const PersonalMailView: React.FC<PersonalMailViewProps> = ({
                   </div>
                 );
               })
+            )}
+
+            {/* 保存済みメール最下部：さらに過去のメールを読み込むボタン */}
+            {filterMode !== 'excluded' && !isInitialLoading && visibleMails.length > 0 && (
+              <div className="p-3 bg-slate-50/70">
+                {remainingOlderCount > 0 ? (
+                  <button
+                    type="button"
+                    onClick={handleLoadOlderMails}
+                    disabled={isLoadingOlder || isSyncing}
+                    className="w-full py-2.5 px-3 rounded-xl border border-indigo-200 bg-white hover:bg-indigo-50 text-indigo-700 disabled:opacity-50 text-xs font-bold flex items-center justify-center gap-1.5 shadow-2xs transition-colors cursor-pointer"
+                  >
+                    {isLoadingOlder ? (
+                      <>
+                        <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                        <span>過去のメールを読み込み中...</span>
+                      </>
+                    ) : (
+                      <>
+                        <ChevronDown className="w-4 h-4" />
+                        <span>さらに読み込む（次の{nextBatchCount}件 / 残り{remainingOlderCount}件）</span>
+                      </>
+                    )}
+                  </button>
+                ) : (
+                  <div className="py-1 text-center text-[11px] text-slate-400">
+                    サーバー上のメールをすべて読み込み済みです
+                  </div>
+                )}
+              </div>
             )}
           </div>
         </div>
@@ -908,12 +1098,29 @@ export const PersonalMailView: React.FC<PersonalMailViewProps> = ({
                   </button>
                   <button
                     type="button"
-                    onClick={() => handleHideLocally(selectedMail)}
-                    className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg text-xs font-semibold text-slate-500 hover:bg-white hover:text-rose-600 border border-transparent hover:border-slate-200 transition-colors cursor-pointer whitespace-nowrap"
-                    title="この端末の一覧から非表示（メールサーバー上からは削除されません）"
+                    onClick={() => handleToggleExclude(selectedMail)}
+                    className={`inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg text-xs font-semibold border border-transparent hover:bg-white hover:border-slate-200 transition-colors cursor-pointer whitespace-nowrap ${
+                      selectedMail.isHiddenLocally
+                        ? 'text-indigo-600 hover:text-indigo-800'
+                        : 'text-slate-500 hover:text-rose-600'
+                    }`}
+                    title={
+                      selectedMail.isHiddenLocally
+                        ? '除外を解除して通常一覧へ戻します'
+                        : '除外タブへ移動します（メールサーバー上からは削除されません）'
+                    }
                   >
-                    <Archive className="w-3.5 h-3.5" />
-                    <span>端末から非表示</span>
+                    {selectedMail.isHiddenLocally ? (
+                      <>
+                        <ArchiveRestore className="w-3.5 h-3.5" />
+                        <span>除外を解除</span>
+                      </>
+                    ) : (
+                      <>
+                        <Archive className="w-3.5 h-3.5" />
+                        <span>除外</span>
+                      </>
+                    )}
                   </button>
                 </div>
 

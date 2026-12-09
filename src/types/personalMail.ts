@@ -89,16 +89,18 @@ export interface MailAttachmentMeta {
   isInline?: boolean;
 }
 
+export type MailAddressInput = MailAddressItem[] | string | null | undefined;
+
 /** サーバー中継API（sync-headers）から返却されるヘッダー情報 */
 export interface PersonalMailHeaderPayload {
   uidl: string;
   messageId?: string;
   subject: string;
-  from: MailAddressItem[];
-  fromText: string;
-  to: MailAddressItem[];
-  toText: string;
-  cc?: MailAddressItem[];
+  from?: MailAddressInput;
+  fromText?: string;
+  to?: MailAddressInput;
+  toText?: string;
+  cc?: MailAddressInput;
   ccText?: string;
   date: string; // ISO 8601 (JST +09:00 推奨)
   size?: number;
@@ -110,13 +112,13 @@ export interface PersonalMailBodyPayload {
   uidl: string;
   messageId?: string;
   subject: string;
-  from: MailAddressItem[];
-  fromText: string;
-  to: MailAddressItem[];
-  toText: string;
-  cc?: MailAddressItem[];
+  from?: MailAddressInput;
+  fromText?: string;
+  to?: MailAddressInput;
+  toText?: string;
+  cc?: MailAddressInput;
   ccText?: string;
-  replyTo?: MailAddressItem[];
+  replyTo?: MailAddressInput;
   date: string;
   textBody: string;
   htmlBody?: string;
@@ -167,4 +169,5 @@ export interface LocalPersonalMailMeta {
   accountId: string;
   lastSyncedAt?: string;
   lastServerTotalCount?: number;
+  unloadedServerCount?: number;
 }

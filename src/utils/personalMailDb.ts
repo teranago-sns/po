@@ -10,6 +10,8 @@
 import {
   LocalPersonalMailMeta,
   LocalPersonalMailRecord,
+  MailAddressInput,
+  MailAddressItem,
   PersonalMailBodyPayload,
   PersonalMailHeaderPayload,
 } from '../types/personalMail';
@@ -64,6 +66,83 @@ function parseTimestamp(dateStr?: string): number {
   if (!dateStr) return 0;
   const ms = Date.parse(dateStr);
   return Number.isFinite(ms) ? ms : 0;
+}
+
+function parseSingleAddressEntry(entry: string): MailAddressItem | null {
+  const trimmed = entry.trim();
+  if (!trimmed) return null;
+  const angleMatch = trimmed.match(/^(.*?)<\s*([^\s<>@]+@[^\s<>@]+)\s*>$/);
+  if (angleMatch) {
+    const rawName = angleMatch[1].trim().replace(/^["']|["']$/g, '').trim();
+    const address = angleMatch[2].trim();
+    return rawName ? { name: rawName, address } : { address };
+  }
+  const emailMatch = trimmed.match(/[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}/);
+  if (emailMatch) {
+    return { address: emailMatch[0] };
+  }
+  return null;
+}
+
+/**
+ * サーバー応答の from / to / cc / replyTo（配列またはカンマ区切り文字列）を
+ * MailAddressItem[] へ正規化する（fromText 等の表示名も可能な限り補完）
+ */
+export function normalizeMailAddressList(
+  raw: MailAddressInput,
+  displayText?: string
+): MailAddressItem[] {
+  const result: MailAddressItem[] = [];
+
+  if (Array.isArray(raw)) {
+    for (const item of raw) {
+      if (typeof item === 'string') {
+        const parsed = parseSingleAddressEntry(item);
+        if (parsed) result.push(parsed);
+      } else if (item && typeof item === 'object' && typeof (item as any).address === 'string') {
+        const address = (item as any).address.trim();
+        if (address) {
+          const name = typeof (item as any).name === 'string' ? (item as any).name.trim() : '';
+          result.push(name ? { name, address } : { address });
+        }
+      }
+    }
+  } else if (typeof raw === 'string' && raw.trim()) {
+    // カンマ区切りメールアドレス文字列をパース（引用符内カンマを考慮した簡易分割）
+    const parts = raw.split(/,(?=(?:[^"]*"[^"]*")*[^"]*$)/);
+    for (const part of parts) {
+      const parsed = parseSingleAddressEntry(part);
+      if (parsed) result.push(parsed);
+    }
+  }
+
+  // 表示名付きテキスト（例: "山田 太郎 <yamada@example.com>"）から名前を補完
+  if (typeof displayText === 'string' && displayText.trim()) {
+    const textParts = displayText.split(/,(?=(?:[^"]*"[^"]*")*[^"]*$)/);
+    const parsedFromText = textParts
+      .map(parseSingleAddressEntry)
+      .filter((x): x is MailAddressItem => x !== null);
+
+    if (result.length === 0 && parsedFromText.length > 0) {
+      return parsedFromText;
+    }
+    if (parsedFromText.length > 0) {
+      const nameByAddr = new Map<string, string>();
+      for (const item of parsedFromText) {
+        if (item.name && item.address) {
+          nameByAddr.set(item.address.toLowerCase(), item.name);
+        }
+      }
+      for (const item of result) {
+        if (!item.name) {
+          const foundName = nameByAddr.get(item.address.toLowerCase());
+          if (foundName) item.name = foundName;
+        }
+      }
+    }
+  }
+
+  return result;
 }
 
 /** 指定ユーザー＆アカウントのローカル保存メール一覧を取得（新しい順） */
@@ -155,16 +234,26 @@ export async function mergeSyncedHeaders(
     const uidl = String(h.uidl || '').trim();
     if (!uidl) continue;
     const prev = existingMap.get(uidl);
+    const normFrom = normalizeMailAddressList(h.from, h.fromText);
+    const normTo = normalizeMailAddressList(h.to, h.toText);
+    const normCc = normalizeMailAddressList(h.cc, h.ccText);
+    const fallbackFromText =
+      h.fromText || (typeof h.from === 'string' ? h.from : '') || prev?.fromText || '(差出人不明)';
+    const fallbackToText =
+      h.toText || (typeof h.to === 'string' ? h.to : '') || prev?.toText || '';
+    const fallbackCcText =
+      h.ccText ?? (typeof h.cc === 'string' ? h.cc : undefined) ?? prev?.ccText ?? '';
+
     if (prev) {
       const merged: LocalPersonalMailRecord = {
         ...prev,
         subject: h.subject || prev.subject,
-        from: Array.isArray(h.from) && h.from.length > 0 ? h.from : prev.from,
-        fromText: h.fromText || prev.fromText,
-        to: Array.isArray(h.to) && h.to.length > 0 ? h.to : prev.to,
-        toText: h.toText || prev.toText,
-        cc: h.cc ?? prev.cc,
-        ccText: h.ccText ?? prev.ccText,
+        from: normFrom.length > 0 ? normFrom : prev.from,
+        fromText: fallbackFromText,
+        to: normTo.length > 0 ? normTo : prev.to,
+        toText: fallbackToText,
+        cc: normCc.length > 0 ? normCc : prev.cc,
+        ccText: fallbackCcText,
         date: h.date || prev.date,
         timestamp: parseTimestamp(h.date) || prev.timestamp,
         size: h.size ?? prev.size,
@@ -182,12 +271,12 @@ export async function mergeSyncedHeaders(
         uidl,
         messageId: h.messageId,
         subject: h.subject || '(件名なし)',
-        from: Array.isArray(h.from) ? h.from : [],
-        fromText: h.fromText || '(差出人不明)',
-        to: Array.isArray(h.to) ? h.to : [],
-        toText: h.toText || '',
-        cc: h.cc || [],
-        ccText: h.ccText || '',
+        from: normFrom,
+        fromText: fallbackFromText,
+        to: normTo,
+        toText: fallbackToText,
+        cc: normCc,
+        ccText: fallbackCcText,
         date: h.date || syncedAt,
         timestamp: parseTimestamp(h.date) || parseTimestamp(syncedAt),
         size: h.size,
@@ -214,12 +303,19 @@ export async function mergeSyncedHeaders(
           msgStore.put(rec);
         }
         const metaStore = tx.objectStore(STORE_META);
+        const unloadedServerCount =
+          activeServerUidls.length > 0
+            ? activeServerUidls.filter((u) => !existingMap.has(String(u))).length
+            : typeof serverTotalCount === 'number'
+            ? Math.max(0, serverTotalCount - existingMap.size)
+            : undefined;
         const meta: LocalPersonalMailMeta = {
           key: buildMailMetaKey(uid, accId),
           userId: uid,
           accountId: accId,
           lastSyncedAt: syncedAt,
           lastServerTotalCount: serverTotalCount,
+          unloadedServerCount,
         };
         metaStore.put(meta);
 
@@ -269,6 +365,10 @@ export async function saveFetchedMailBody(
       getReq.onsuccess = () => {
         const prev = getReq.result as LocalPersonalMailRecord | undefined;
         const attachments = Array.isArray(payload.attachments) ? payload.attachments : [];
+        const normFrom = normalizeMailAddressList(payload.from, payload.fromText);
+        const normTo = normalizeMailAddressList(payload.to, payload.toText);
+        const normCc = normalizeMailAddressList(payload.cc, payload.ccText);
+        const normReplyTo = normalizeMailAddressList(payload.replyTo);
         const next: LocalPersonalMailRecord = {
           key,
           userId: uid,
@@ -276,13 +376,25 @@ export async function saveFetchedMailBody(
           uidl: payload.uidl,
           messageId: payload.messageId || prev?.messageId,
           subject: payload.subject || prev?.subject || '(件名なし)',
-          from: Array.isArray(payload.from) && payload.from.length > 0 ? payload.from : prev?.from || [],
-          fromText: payload.fromText || prev?.fromText || '(差出人不明)',
-          to: Array.isArray(payload.to) && payload.to.length > 0 ? payload.to : prev?.to || [],
-          toText: payload.toText || prev?.toText || '',
-          cc: payload.cc ?? prev?.cc ?? [],
-          ccText: payload.ccText ?? prev?.ccText ?? '',
-          replyTo: payload.replyTo ?? prev?.replyTo,
+          from: normFrom.length > 0 ? normFrom : prev?.from || [],
+          fromText:
+            payload.fromText ||
+            (typeof payload.from === 'string' ? payload.from : '') ||
+            prev?.fromText ||
+            '(差出人不明)',
+          to: normTo.length > 0 ? normTo : prev?.to || [],
+          toText:
+            payload.toText ||
+            (typeof payload.to === 'string' ? payload.to : '') ||
+            prev?.toText ||
+            '',
+          cc: normCc.length > 0 ? normCc : prev?.cc ?? [],
+          ccText:
+            payload.ccText ??
+            (typeof payload.cc === 'string' ? payload.cc : undefined) ??
+            prev?.ccText ??
+            '',
+          replyTo: normReplyTo.length > 0 ? normReplyTo : prev?.replyTo,
           date: payload.date || prev?.date || fetchedAt,
           timestamp: parseTimestamp(payload.date) || prev?.timestamp || parseTimestamp(fetchedAt),
           size: prev?.size,

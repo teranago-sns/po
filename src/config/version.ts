@@ -4,10 +4,10 @@
  * その日の何番目のバージョンかを示すデイリー番号 (#1, #2, ...) を更新してください。
  */
 export const APP_VERSION = {
-  version: '2026.12.09.3',
+  version: '2026.12.09.7',
   date: '2026-12-09',
-  releaseNumber: 3,
+  releaseNumber: 7,
   timeZone: 'Asia/Tokyo (JST)',
-  display: 'v2026.12.09 #3 (JST)',
-  description: '個人メール閲覧機能（POP3読み取り専用・端末IndexedDB保存・管理画面でのサーバー/メンバー一括割り当て・タスク化/予定登録連携）を追加'
+  display: 'v2026.12.09 #7 (JST)',
+  description: '個人メール画面の同期・除外通知およびエラー表示を右下フロート表示に変更し、操作時の画面上下ズレを解消'
 } as const;
