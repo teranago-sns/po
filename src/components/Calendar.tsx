@@ -42,6 +42,7 @@ import {
 
 interface CalendarProps {
   events: CalendarEvent[];
+  isEventsLoading?: boolean;
   sites?: Site[];
   onAddEvent: (event: Omit<CalendarEvent, 'id'>) => void;
   onUpdateEvent?: (event: CalendarEvent, scope?: RecurrenceActionScope, originalInstanceDate?: string) => void;
@@ -149,6 +150,7 @@ function getInitialPresetInfo(
 
 export function Calendar({
   events,
+  isEventsLoading = false,
   sites,
   onAddEvent,
   onUpdateEvent,
@@ -4300,6 +4302,14 @@ export function Calendar({
 
       {/* Main View Area */}
       <div className="flex-1 overflow-auto bg-white">
+        {/* 初回予定取得中のインジケーター */}
+        {isEventsLoading && localEvents.length === 0 && (
+          <div className="mx-2 sm:mx-4 mt-2.5 mb-1.5 px-3 py-2 bg-slate-50 border border-slate-200/80 rounded-xl flex items-center gap-2 text-xs text-slate-600">
+            <Loader2 className="w-3.5 h-3.5 animate-spin text-indigo-500 shrink-0" />
+            <span className="font-medium">予定を読み込み中...</span>
+          </div>
+        )}
+
         {/* 進行中の日程調整案内バー */}
         {openSchedulePolls && openSchedulePolls.length > 0 && (
           <div className="mx-2 sm:mx-4 mt-2.5 mb-1.5 p-2 sm:p-2.5 bg-gradient-to-r from-amber-500/10 via-orange-500/5 to-amber-500/10 border border-amber-200/90 rounded-xl flex items-center justify-between gap-3 shadow-2xs">

@@ -1046,6 +1046,13 @@ export default function App() {
   };
 
   const [events, setEvents] = useState<CalendarEvent[]>([]);
+  const eventsRef = useRef<CalendarEvent[]>([]);
+  const [isEventsFetching, setIsEventsFetching] = useState<boolean>(false);
+  const [hasLoadedEventsOnce, setHasLoadedEventsOnce] = useState<boolean>(false);
+  const activeEventsFetchCountRef = useRef<number>(0);
+  useEffect(() => {
+    eventsRef.current = events;
+  }, [events]);
   const [applications, setApplications] = useState<WorkflowApplication[]>([]);
   const [topics, setTopics] = useState<BoardTopic[]>([]);
   const [chatRooms, setChatRooms] = useState<ChatRoom[]>([]);
@@ -1275,11 +1282,13 @@ export default function App() {
   const refetchEvents = async (
     currentUsers = usersList,
     force = false,
-    options?: { from?: string; all?: boolean }
+    options?: { from?: string; all?: boolean; _isEmptyVerify?: boolean }
   ) => {
     if (isUpdatingCalendarEventsRef.current && !force) {
       return;
     }
+    activeEventsFetchCountRef.current += 1;
+    setIsEventsFetching(true);
     try {
       if (options?.all) {
         loadedEventsAllRef.current = true;
@@ -1291,14 +1300,30 @@ export default function App() {
         ? '?all=true'
         : `?from=${encodeURIComponent(loadedEventsFromDateRef.current)}`;
 
-      const response = await fetchWithRetry(`${API_BASE_URL}/events${queryParam}`, {
-        headers: { 'Accept': 'application/json' }
-      });
+      const response = await fetchWithRetry(
+        `${API_BASE_URL}/events${queryParam}`,
+        { headers: { 'Accept': 'application/json' } },
+        2,
+        500,
+        15000
+      );
       if (!response.ok) {
         throw new Error(`HTTP status ${response.status}`);
       }
       const data = await response.json();
-      if (Array.isArray(data)) {
+      if (!Array.isArray(data)) {
+        throw new Error('予定データの形式が不正です');
+      }
+
+      // すでに予定を保持している状態で突然0件が返った場合は即消去せず1回だけ再確認する
+      if (data.length === 0 && eventsRef.current.length > 0 && !options?._isEmptyVerify) {
+        console.warn('[refetchEvents] 予定が突然0件で返却されたため、1回だけ再確認します');
+        await new Promise((resolve) => setTimeout(resolve, 1200));
+        await refetchEvents(currentUsers, true, { ...options, _isEmptyVerify: true });
+        return;
+      }
+
+      {
         // 高速化：O(1) ユーザーハッシュマップを事前構築し、イベント×参加者の O(E*A*U) ループを排除
         const userByIdMap = new Map<string, User>();
         const userByKeyMap = new Map<string, User>();
@@ -1392,12 +1417,19 @@ export default function App() {
             constructionPhase: e.constructionPhase || detailsObj.constructionPhase || undefined,
           };
         });
+        eventsRef.current = mapped;
         setEvents(mapped);
+        setHasLoadedEventsOnce(true);
         handleClearError('events');
       }
     } catch (err: any) {
       console.warn('Failed to load events from API:', err);
       handleRecordError('events', `カレンダー予定取得エラー: ${err?.message || '接続エラー'}`);
+    } finally {
+      activeEventsFetchCountRef.current = Math.max(0, activeEventsFetchCountRef.current - 1);
+      if (activeEventsFetchCountRef.current === 0) {
+        setIsEventsFetching(false);
+      }
     }
   };
 
@@ -2338,6 +2370,10 @@ export default function App() {
       refetchUsers().then((latestUsers) => {
         refetchAll(latestUsers);
       });
+    } else if (!isAuthenticated) {
+      setHasLoadedEventsOnce(false);
+      setIsEventsFetching(false);
+      eventsRef.current = [];
     }
   }, [isAuthenticated]);
 
@@ -4574,6 +4610,7 @@ export default function App() {
           {activeTab === 'calendar' && (
             <Calendar 
               events={events}
+              isEventsLoading={!hasLoadedEventsOnce && isEventsFetching}
               onAddEvent={handleAddEvent}
               onUpdateEvent={handleUpdateEvent}
               onDeleteEvent={handleDeleteEvent}
@@ -4845,6 +4882,7 @@ export default function App() {
             <MyPage 
               user={userState} 
               events={events}
+              isEventsLoading={!hasLoadedEventsOnce && isEventsFetching}
               topics={topics}
               memos={memos}
               applications={applications}

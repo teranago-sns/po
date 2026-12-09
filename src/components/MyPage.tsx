@@ -130,6 +130,7 @@ import { RecurrenceActionScope } from './RecurrenceActionModal';
 interface MyPageProps {
   user: User;
   events: CalendarEvent[];
+  isEventsLoading?: boolean;
   topics: BoardTopic[];
   memos: Memo[];
   applications: WorkflowApplication[];
@@ -179,6 +180,7 @@ interface MyPageProps {
 export function MyPage({
   user,
   events,
+  isEventsLoading = false,
   topics,
   memos,
   applications,
@@ -1276,6 +1278,13 @@ export function MyPage({
                         : renderScheduleEventCard(item.event)
                     )}
 
+                    {isEventsLoading && myEvents.length === 0 && (
+                      <div className="px-3 py-2 rounded-xl bg-slate-50 border border-slate-200/80 text-slate-500 text-xs flex items-center justify-center gap-2">
+                        <Loader2 className="w-3.5 h-3.5 animate-spin text-amber-500 shrink-0" />
+                        <span>カレンダー予定を読み込み中...</span>
+                      </div>
+                    )}
+
                     {remainingUpcomingCount > 0 && (
                       <div className="text-center pt-2">
                         <button
@@ -1288,6 +1297,11 @@ export function MyPage({
                       </div>
                     )}
                   </>
+                ) : isEventsLoading ? (
+                  <div className="p-8 text-center text-slate-500 text-xs flex items-center justify-center gap-2">
+                    <Loader2 className="w-3.5 h-3.5 animate-spin text-amber-500 shrink-0" />
+                    <span>予定を読み込み中...</span>
+                  </div>
                 ) : (
                   <div className="p-8 text-center text-slate-400 text-xs">
                     本日以降1週間の参加予定・期日タスクはありません

@@ -18,6 +18,14 @@ export interface ChangelogEntry {
 
 export const APP_CHANGELOG: ChangelogEntry[] = [
   {
+    version: 'v2026.12.09 #1 (JST)',
+    dateTime: '2026-12-09 10:22 (JST)',
+    items: [
+      'カレンダーやマイページの予定取得にタイムアウト制御・形式異常検知・突然の0件返却時の再確認処理を追加し、一時的な通信遅延やサーバー不調時に予定が消えにくいよう改善しました。',
+      '初回読み込み中にカレンダーおよびマイページのスケジュール欄へ「予定を読み込み中...」と表示されるようになりました。',
+    ],
+  },
+  {
     version: 'v2026.12.08 #1 (JST)',
     dateTime: '2026-12-08 09:18 (JST)',
     items: [
