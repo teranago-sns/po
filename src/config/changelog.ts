@@ -18,6 +18,13 @@ export interface ChangelogEntry {
 
 export const APP_CHANGELOG: ChangelogEntry[] = [
   {
+    version: 'v2026.12.10 #3 (JST)',
+    dateTime: '2026-12-10 10:12 (JST)',
+    items: [
+      'メール画面などからカレンダーへ予定を追加する際、保存成功後に即座にサーバー採番IDを反映してモーダルを閉じ、全件再同期を裏側で非同期実行するよう改善し、登録時の待ち時間を大幅に短縮しました。',
+    ],
+  },
+  {
     version: 'v2026.12.10 #2 (JST)',
     dateTime: '2026-12-10 09:52 (JST)',
     items: [

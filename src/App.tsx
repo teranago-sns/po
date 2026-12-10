@@ -1336,6 +1336,8 @@ export default function App() {
 
   // カレンダー予定の更新処理実行中フラグ（更新処理中のポーリングによる古いデータ上書きを防止）
   const isUpdatingCalendarEventsRef = useRef(false);
+  const pendingEventWritesRef = useRef(0);
+  const backgroundEventRefetchTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   // 取得済みカレンダー予定の最古基準日（JSTでデフォルト180日前、過去月へ移動時に自動拡張）
   const loadedEventsFromDateRef = useRef<string>(
     (() => {
@@ -3329,15 +3331,32 @@ export default function App() {
     }
   };
 
+  // 予定追加後の全件再同期を裏で非同期・デバウンス実行（UIモーダルの待ち時間を解消）
+  const scheduleBackgroundEventsRefetch = (delayMs = 300) => {
+    if (backgroundEventRefetchTimerRef.current) {
+      clearTimeout(backgroundEventRefetchTimerRef.current);
+    }
+    backgroundEventRefetchTimerRef.current = setTimeout(() => {
+      backgroundEventRefetchTimerRef.current = null;
+      if (pendingEventWritesRef.current > 0) {
+        scheduleBackgroundEventsRefetch(delayMs);
+        return;
+      }
+      void refetchEvents(usersList, true).catch((syncErr) => {
+        console.warn('Background refetchEvents after add failed:', syncErr);
+      });
+    }, delayMs);
+  };
+
   // Handle new event creation
   const handleAddEvent = async (eventData: Omit<CalendarEvent, 'id'>) => {
-    const tempId = `e-temp-${Date.now()}`;
+    const tempId = `e-temp-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
     const newEvent: CalendarEvent = {
       ...eventData,
       id: tempId,
       createdBy: eventData.createdBy || userState,
     };
-    setEvents([...events, newEvent]);
+    setEvents(prev => [...prev, newEvent]);
 
     if (userState?.id) {
       markEventAsRead(userState.id, tempId);
@@ -3379,17 +3398,48 @@ export default function App() {
       }
     }
 
+    // 保存中のバックグラウンドポーリングによる仮登録上書きを防止
+    pendingEventWritesRef.current += 1;
+    isUpdatingCalendarEventsRef.current = true;
+    let savedOk = false;
+
     try {
       const response = await saveEventToApi(newEvent, true);
       if (response && response.ok) {
-        const data = await response.json();
-        if (data && data.id && userState?.id) {
-          markEventAsRead(userState.id, data.id);
+        savedOk = true;
+        const data = await response.json().catch(() => null);
+        const realId = data?.id ? String(data.id) : null;
+        if (realId) {
+          // サーバー採番IDを即時ローカルへ反映（モーダルをすぐ閉じても編集・削除可能にする）
+          setEvents(prev =>
+            prev.map(ev =>
+              ev.id === tempId
+                ? {
+                    ...ev,
+                    id: realId,
+                    createdAt: data?.event?.createdAt || ev.createdAt,
+                    updatedAt: data?.event?.updatedAt || ev.updatedAt,
+                  }
+                : ev
+            )
+          );
+          if (userState?.id) {
+            markEventAsRead(userState.id, realId);
+          }
         }
-        await refetchEvents();
+        window.dispatchEvent(new CustomEvent('notifications_updated'));
+      } else if (response) {
+        console.warn(`Failed to add event via API (HTTP ${response.status}), keeping locally`);
       }
     } catch (err) {
       console.error('Failed to add event via API, keeping locally:', err);
+    } finally {
+      pendingEventWritesRef.current = Math.max(0, pendingEventWritesRef.current - 1);
+      isUpdatingCalendarEventsRef.current = pendingEventWritesRef.current > 0;
+      if (savedOk && pendingEventWritesRef.current === 0) {
+        // 全件再同期はモーダル閉鎖後にバックグラウンドで実行
+        scheduleBackgroundEventsRefetch(300);
+      }
     }
   };
 

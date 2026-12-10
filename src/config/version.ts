@@ -4,10 +4,10 @@
  * その日の何番目のバージョンかを示すデイリー番号 (#1, #2, ...) を更新してください。
  */
 export const APP_VERSION = {
-  version: '2026.12.10.2',
+  version: '2026.12.10.3',
   date: '2026-12-10',
-  releaseNumber: 2,
+  releaseNumber: 3,
   timeZone: 'Asia/Tokyo (JST)',
-  display: 'v2026.12.10 #2 (JST)',
-  description: '長文メールからのタスク化（最大30,000文字）・予定登録（最大10,000文字）の本文引き継ぎ上限を大幅に引き上げ、タスク化モーダルの内容入力欄を拡張'
+  display: 'v2026.12.10 #3 (JST)',
+  description: 'メール等からのカレンダー予定追加時に全件再取得を待たず即時完了させるよう高速化（裏側で非同期同期）'
 } as const;
