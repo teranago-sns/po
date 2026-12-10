@@ -95,6 +95,12 @@ import { initColorTheme, initFontSize, applyFontSize, applyColorTheme, applyNoti
 import { logActivity } from './utils/logger';
 import { schedulePreviewPrefetch } from './utils/previewPrefetch';
 import { isToggleableMenuKey, isOptionalMenuVisible } from './utils/menuVisibility';
+import {
+  computeEventsFingerprint,
+  loadCachedCalendarEvents,
+  saveCachedCalendarEvents,
+  clearCachedCalendarEvents,
+} from './utils/calendarEventsCache';
 
 // Initialize saved color theme & font size scale
 initColorTheme();
@@ -1338,6 +1344,11 @@ export default function App() {
   const isUpdatingCalendarEventsRef = useRef(false);
   const pendingEventWritesRef = useRef(0);
   const backgroundEventRefetchTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  // 予定キャッシュ・無変更スキップ・重複通信抑止・ポーリング間隔制御用Ref
+  const eventsFingerprintRef = useRef<string>('');
+  const serverEventsLoadedOnceRef = useRef<boolean>(false);
+  const eventsInFlightQueryRef = useRef<string | null>(null);
+  const lastEventsSyncSuccessAtRef = useRef<number>(0);
   // 取得済みカレンダー予定の最古基準日（JSTでデフォルト180日前、過去月へ移動時に自動拡張）
   const loadedEventsFromDateRef = useRef<string>(
     (() => {
@@ -1355,19 +1366,26 @@ export default function App() {
     if (isUpdatingCalendarEventsRef.current && !force) {
       return;
     }
+
+    if (options?.all) {
+      loadedEventsAllRef.current = true;
+    } else if (options?.from && options.from < loadedEventsFromDateRef.current) {
+      loadedEventsFromDateRef.current = options.from;
+    }
+
+    const queryParam = loadedEventsAllRef.current
+      ? '?all=true'
+      : `?from=${encodeURIComponent(loadedEventsFromDateRef.current)}`;
+
+    // 同一範囲の非強制リクエストが進行中なら重複発火を抑止
+    if (!force && eventsInFlightQueryRef.current === queryParam) {
+      return;
+    }
+
+    eventsInFlightQueryRef.current = queryParam;
     activeEventsFetchCountRef.current += 1;
     setIsEventsFetching(true);
     try {
-      if (options?.all) {
-        loadedEventsAllRef.current = true;
-      } else if (options?.from && options.from < loadedEventsFromDateRef.current) {
-        loadedEventsFromDateRef.current = options.from;
-      }
-
-      const queryParam = loadedEventsAllRef.current
-        ? '?all=true'
-        : `?from=${encodeURIComponent(loadedEventsFromDateRef.current)}`;
-
       const response = await fetchWithRetry(
         `${API_BASE_URL}/events${queryParam}`,
         { headers: { 'Accept': 'application/json' } },
@@ -1485,8 +1503,33 @@ export default function App() {
             constructionPhase: e.constructionPhase || detailsObj.constructionPhase || undefined,
           };
         });
-        eventsRef.current = mapped;
-        setEvents(mapped);
+        const nextFingerprint = computeEventsFingerprint(mapped);
+        const nowStamp = Date.now();
+        serverEventsLoadedOnceRef.current = true;
+        lastEventsSyncSuccessAtRef.current = nowStamp;
+        lastResourceFetchAtRef.current.calendar = nowStamp;
+
+        // 内容に一切変化がなければ setEvents をスキップし、Calendar の全再計算・再描画を回避
+        const isUnchanged =
+          eventsFingerprintRef.current !== '' &&
+          eventsFingerprintRef.current === nextFingerprint &&
+          eventsRef.current.length === mapped.length;
+
+        if (!isUnchanged) {
+          eventsFingerprintRef.current = nextFingerprint;
+          eventsRef.current = mapped;
+          setEvents(mapped);
+
+          // IndexedDB へ最新スナップショットを非同期保存（次回起動時の即時表示用）
+          const cacheUserId = userState?.id || localStorage.getItem('logged_in_user_id') || '';
+          if (cacheUserId) {
+            void saveCachedCalendarEvents(String(cacheUserId), mapped, {
+              fromDate: loadedEventsFromDateRef.current,
+              loadedAll: loadedEventsAllRef.current,
+              fingerprint: nextFingerprint,
+            });
+          }
+        }
         setHasLoadedEventsOnce(true);
         handleClearError('events');
       }
@@ -1494,6 +1537,9 @@ export default function App() {
       console.warn('Failed to load events from API:', err);
       handleRecordError('events', `カレンダー予定取得エラー: ${err?.message || '接続エラー'}`);
     } finally {
+      if (eventsInFlightQueryRef.current === queryParam) {
+        eventsInFlightQueryRef.current = null;
+      }
       activeEventsFetchCountRef.current = Math.max(0, activeEventsFetchCountRef.current - 1);
       if (activeEventsFetchCountRef.current === 0) {
         setIsEventsFetching(false);
@@ -2397,19 +2443,55 @@ export default function App() {
   const refetchAll = async (existingUsers?: User[]) => {
     const latestUsers = (existingUsers && existingUsers.length > 0) ? existingUsers : await refetchUsers();
     const isMyPage = activeTab === 'mypage';
-    await Promise.all([
-      refetchMasters(),
-      refetchPosts(latestUsers),
-      refetchEvents(latestUsers),
-      refetchApplications(latestUsers),
-      refetchTopics(latestUsers, { summary: isMyPage }),
-      refetchChatRooms(latestUsers, false),
-      refetchMemos(latestUsers),
-      refetchReports(latestUsers),
-      refetchSafetyEvents(),
-      refetchSchedulePolls(),
-      refetchProjectTasks(),
-    ]);
+
+    // 起動時の11API同時一斉発火によるブラウザ6接続詰まり・NAS負荷集中を防ぐため、
+    // 表示中タブの必須データ（Wave 1）を先行取得し、他タブのデータ（Wave 2）を直後に裏読みする
+    const taskMap: Record<string, () => Promise<any>> = {
+      masters: () => refetchMasters(),
+      events: () => refetchEvents(latestUsers),
+      topics: () => refetchTopics(latestUsers, { summary: isMyPage }),
+      projects: () => refetchProjectTasks(),
+      polls: () => refetchSchedulePolls(),
+      applications: () => refetchApplications(latestUsers),
+      memos: () => refetchMemos(latestUsers),
+      chat: () => refetchChatRooms(latestUsers, false),
+      safety: () => refetchSafetyEvents(),
+      posts: () => refetchPosts(latestUsers),
+      reports: () => refetchReports(latestUsers),
+    };
+
+    let wave1Keys: string[];
+    if (activeTab === 'calendar' || activeTab === 'inspection_scheduler') {
+      wave1Keys = ['masters', 'events', 'polls', 'projects'];
+    } else if (activeTab === 'mypage') {
+      wave1Keys = ['masters', 'events', 'topics', 'projects', 'polls'];
+    } else if (activeTab === 'board') {
+      wave1Keys = ['masters', 'topics', 'events'];
+    } else if (activeTab === 'workflow') {
+      wave1Keys = ['masters', 'applications', 'events'];
+    } else if (activeTab === 'memo') {
+      wave1Keys = ['masters', 'memos', 'events'];
+    } else if (activeTab === 'chat') {
+      wave1Keys = ['masters', 'chat', 'events'];
+    } else if (activeTab === 'daily_report') {
+      wave1Keys = ['masters', 'reports', 'events'];
+    } else if (activeTab === 'safety_confirmation') {
+      wave1Keys = ['masters', 'safety', 'events'];
+    } else if (activeTab === 'projects') {
+      wave1Keys = ['masters', 'projects', 'events'];
+    } else {
+      wave1Keys = ['masters', 'events', 'projects'];
+    }
+
+    const wave1Set = new Set(wave1Keys);
+    const wave2Keys = Object.keys(taskMap).filter((k) => !wave1Set.has(k));
+
+    // Wave 1: 表示中画面に直結するAPIのみ優先実行（最大4〜5本）
+    await Promise.allSettled(wave1Keys.map((k) => taskMap[k]()));
+
+    // Wave 2: 残りのバックグラウンド機能を直後に並列取得
+    await Promise.allSettled(wave2Keys.map((k) => taskMap[k]()));
+
     if (isMyPage) {
       setTimeout(() => {
         refetchTopics(latestUsers);
@@ -2434,6 +2516,26 @@ export default function App() {
 
     // 認証トークン保持時のみユーザー一覧および各機能データを取得
     if (isAuthenticated && getAuthToken()) {
+      serverEventsLoadedOnceRef.current = false;
+
+      // IndexedDB キャッシュから前回取得済みのカレンダー予定を即時復元（体感待ち時間ゼロ化・裏で最新同期）
+      const savedUid = userState?.id || localStorage.getItem('logged_in_user_id') || '';
+      if (savedUid) {
+        void loadCachedCalendarEvents(String(savedUid)).then((cached) => {
+          if (
+            cached &&
+            cached.events.length > 0 &&
+            !serverEventsLoadedOnceRef.current &&
+            eventsRef.current.length === 0
+          ) {
+            eventsFingerprintRef.current = cached.fingerprint || computeEventsFingerprint(cached.events);
+            eventsRef.current = cached.events;
+            setEvents(cached.events);
+            setHasLoadedEventsOnce(true);
+          }
+        });
+      }
+
       syncNotificationTemplatesFromServer().catch(() => {});
       refetchUsers().then((latestUsers) => {
         refetchAll(latestUsers);
@@ -2441,7 +2543,12 @@ export default function App() {
     } else if (!isAuthenticated) {
       setHasLoadedEventsOnce(false);
       setIsEventsFetching(false);
+      eventsFingerprintRef.current = '';
+      serverEventsLoadedOnceRef.current = false;
+      lastEventsSyncSuccessAtRef.current = 0;
       eventsRef.current = [];
+      setEvents([]);
+      void clearCachedCalendarEvents();
     }
   }, [isAuthenticated]);
 
@@ -2541,22 +2648,36 @@ export default function App() {
         const isMyPageFastLoad = activeTab === 'mypage' && topics.length === 0;
         // 掲示板タブ・タイムラインタブ以外を閲覧中のバックグラウンド巡回では軽量サマリーAPIを活用
         const useTopicSummary = isMyPageFastLoad || (activeTab !== 'board' && activeTab !== 'timeline');
-        await Promise.allSettled([
+        // カレンダー予定のポーリング間隔を最適化（カレンダー・マイページ表示中は60秒、他タブ閲覧中は180秒、非表示タブは180〜300秒）
+        const isDocumentHidden = typeof document !== 'undefined' && document.hidden;
+        const isCalendarRelatedTab =
+          activeTab === 'calendar' || activeTab === 'inspection_scheduler' || activeTab === 'mypage';
+        const eventsPollIntervalMs = isDocumentHidden
+          ? (isCalendarRelatedTab ? 180000 : 300000)
+          : (isCalendarRelatedTab ? 60000 : 180000);
+        const shouldSyncEventsNow =
+          now - lastEventsSyncSuccessAtRef.current >= eventsPollIntervalMs;
+
+        const syncPromises: Promise<any>[] = [
           refetchMemos(usersList),
           refetchApplications(usersList),
           refetchTopics(usersList, { summary: useTopicSummary }),
-          refetchEvents(usersList),
           refetchReports(usersList),
           refetchSafetyEvents(),
           refetchProjectTasks(),
-        ]);
+        ];
+        if (shouldSyncEventsNow) {
+          syncPromises.push(refetchEvents(usersList));
+        }
+
+        await Promise.allSettled(syncPromises);
         const stamp = Date.now();
         lastResourceFetchAtRef.current = {
           board: useTopicSummary ? (lastResourceFetchAtRef.current.board || 0) : stamp,
           safety: stamp,
           workflow: stamp,
           memo: stamp,
-          calendar: stamp,
+          calendar: shouldSyncEventsNow ? stamp : (lastResourceFetchAtRef.current.calendar || 0),
           report: stamp,
           projects: stamp,
         };
@@ -2587,7 +2708,7 @@ export default function App() {
 
     scheduleNextOverallPoll();
 
-    // タブ切り替え時の即時再取得（直近5秒以内に取得済みの場合はスキップして連続クリック負荷を排除）
+    // タブ切り替え時の即時再取得（直近クールダウン以内の場合はスキップして連続クリック負荷を排除）
     const now = Date.now();
     const shouldFetch = (key: string, cooldownMs = 5000) => {
       const last = lastResourceFetchAtRef.current[key] || 0;
@@ -2604,7 +2725,7 @@ export default function App() {
       refetchApplications(usersList);
     } else if (activeTab === 'memo' && shouldFetch('memo')) {
       refetchMemos(usersList);
-    } else if ((activeTab === 'calendar' || activeTab === 'inspection_scheduler') && shouldFetch('calendar')) {
+    } else if ((activeTab === 'calendar' || activeTab === 'inspection_scheduler') && shouldFetch('calendar', 30000)) {
       refetchEvents(usersList);
     } else if (activeTab === 'daily_report' && shouldFetch('report')) {
       refetchReports(usersList);
@@ -3356,6 +3477,7 @@ export default function App() {
       id: tempId,
       createdBy: eventData.createdBy || userState,
     };
+    eventsFingerprintRef.current = '';
     setEvents(prev => [...prev, newEvent]);
 
     if (userState?.id) {
@@ -3453,6 +3575,7 @@ export default function App() {
 
     // 繰り返しスコープに応じた分割・更新プランを生成
     const plan = planRecurrenceSave(events, updatedEvent, scope, originalInstanceDate || updatedEvent.instanceDate);
+    eventsFingerprintRef.current = '';
     setEvents(plan.updatedEvents);
     if (userState?.id) {
       plan.toSave.forEach(ev => {
@@ -3513,6 +3636,7 @@ export default function App() {
     const performDelete = async () => {
       const originalEvents = [...events];
       const plan = planRecurrenceDelete(events, eventId, scope, targetDate);
+      eventsFingerprintRef.current = '';
       setEvents(plan.updatedEvents);
 
       try {
