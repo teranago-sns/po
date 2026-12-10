@@ -18,6 +18,13 @@ export interface ChangelogEntry {
 
 export const APP_CHANGELOG: ChangelogEntry[] = [
   {
+    version: 'v2026.12.10 #6 (JST)',
+    dateTime: '2026-12-10 10:56 (JST)',
+    items: [
+      'スリム一覧（slim=1）で圧縮返却される参加者・作成者・閲覧許可メンバー（viewers）のスナップショットを社員一覧マスターから自動補完するよう調整し、アバター表示や非公開予定の閲覧判定が欠落しないようにしました。',
+    ],
+  },
+  {
     version: 'v2026.12.10 #5 (JST)',
     dateTime: '2026-12-10 10:38 (JST)',
     items: [

@@ -4,10 +4,10 @@
  * その日の何番目のバージョンかを示すデイリー番号 (#1, #2, ...) を更新してください。
  */
 export const APP_VERSION = {
-  version: '2026.12.10.5',
+  version: '2026.12.10.6',
   date: '2026-12-10',
-  releaseNumber: 5,
+  releaseNumber: 6,
   timeZone: 'Asia/Tokyo (JST)',
-  display: 'v2026.12.10 #5 (JST)',
-  description: 'カレンダー予定取得のETag/304条件付きリクエスト対応、一覧スリム取得＋詳細オンデマンド補完、初期取得期間90日短縮による大規模運用向け高速化'
+  display: 'v2026.12.10 #6 (JST)',
+  description: 'スリム予定取得時の参加者・作成者・閲覧許可ユーザー（viewers）の最新ユーザー情報・アバター補完を完全対応'
 } as const;

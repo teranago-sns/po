@@ -1470,13 +1470,40 @@ export default function App() {
             try { rawAttendees = JSON.parse(rawAttendees); } catch (_) {}
           }
           
+          const enrichUserSnapshot = (raw: any) => {
+            if (typeof raw === 'object' && raw !== null && raw.id) {
+              const matched =
+                userByIdMap.get(String(raw.id)) ||
+                (raw.name ? userByKeyMap.get(String(raw.name)) : undefined);
+              return matched
+                ? { ...raw, ...matched }
+                : { avatarUrl: '', office: '', division: '', department: '', role: 'user', ...raw };
+            }
+            const found = userByIdMap.get(String(raw)) || userByKeyMap.get(String(raw));
+            return (
+              found || {
+                id: String(raw),
+                name: String(raw),
+                avatarUrl: '',
+                office: '',
+                division: '',
+                department: '',
+                role: 'user',
+              }
+            );
+          };
+
           const mappedAttendees = Array.isArray(rawAttendees)
-            ? rawAttendees.map((att: any) => {
-                if (typeof att === 'object' && att !== null && att.id) return att;
-                const found = userByIdMap.get(String(att)) || userByKeyMap.get(String(att));
-                return found || { id: String(att), name: String(att), avatarUrl: '', office: '', division: '', department: '', role: 'user' };
-              })
+            ? rawAttendees.map((att: any) => enrichUserSnapshot(att))
             : [];
+
+          let rawViewers = e.viewers || detailsObj.viewers;
+          if (typeof rawViewers === 'string') {
+            try { rawViewers = JSON.parse(rawViewers); } catch (_) {}
+          }
+          const mappedViewers = Array.isArray(rawViewers)
+            ? rawViewers.map((v: any) => enrichUserSnapshot(v))
+            : undefined;
 
           const parsedRecurrence = safeParseRecurrence(e.recurrence || detailsObj.recurrence);
           const parsedExceptions = safeParseExceptions(e.recurrenceExceptions || detailsObj.recurrenceExceptions);
@@ -1484,12 +1511,7 @@ export default function App() {
           const rawCreatedBy = e.createdBy || detailsObj.createdBy || e.created_by || detailsObj.created_by || detailsObj.createdByUser || detailsObj.author || (e as any).user;
           let mappedCreatedBy: any = undefined;
           if (rawCreatedBy) {
-            if (typeof rawCreatedBy === 'object' && rawCreatedBy !== null && rawCreatedBy.id) {
-              mappedCreatedBy = rawCreatedBy;
-            } else {
-              const found = userByKeyMap.get(String(rawCreatedBy));
-              mappedCreatedBy = found || { id: String(rawCreatedBy), name: String(rawCreatedBy), avatarUrl: '', office: '', division: '', department: '', role: 'user' };
-            }
+            mappedCreatedBy = enrichUserSnapshot(rawCreatedBy);
           } else if (e.userId || detailsObj.userId || e.authorId || detailsObj.authorId || (e as any).createdById || detailsObj.createdById) {
             const cId = e.userId || detailsObj.userId || e.authorId || detailsObj.authorId || (e as any).createdById || detailsObj.createdById;
             const found = userByIdMap.get(String(cId));
@@ -1512,6 +1534,7 @@ export default function App() {
             office: (!e.office || e.office === 'all') ? '全社' : e.office,
             division: (!e.division || e.division === 'all') ? '全部署' : e.division,
             ...detailsObj,
+            ...(mappedViewers ? { viewers: mappedViewers } : {}),
             location: e.location || detailsObj.location || '',
             memo: e.memo || detailsObj.memo || '',
             isGoogleSynced: false,
