@@ -302,3 +302,112 @@ ${collectedStyles.length > 0 ? `<style>${collectedStyles.join('\n')}</style>` : 
     blockedExternalImageCount,
   };
 }
+
+const BLOCK_BREAK_TAGS = new Set([
+  'p',
+  'div',
+  'section',
+  'article',
+  'header',
+  'footer',
+  'blockquote',
+  'pre',
+  'li',
+  'tr',
+  'hr',
+  'h1',
+  'h2',
+  'h3',
+  'h4',
+  'h5',
+  'h6',
+]);
+
+/**
+ * HTMLメール本文から安全にプレーンテキストを抽出する
+ * （HTMLのみのメールでタスク化・予定登録・返信引用・一覧プレビューが空になるのを防止）
+ * ※ 会議URLなどの <a href="https://...">リンク</a> もテキストへ残す
+ */
+export function extractPlainTextFromHtml(rawHtml?: string): string {
+  if (!rawHtml || !rawHtml.trim()) return '';
+  if (typeof window === 'undefined' || typeof DOMParser === 'undefined') {
+    return rawHtml
+      .replace(/<style[\s\S]*?<\/style>/gi, ' ')
+      .replace(/<script[\s\S]*?<\/script>/gi, ' ')
+      .replace(/<[^>]+>/g, ' ')
+      .replace(/\s+/g, ' ')
+      .trim();
+  }
+
+  try {
+    const parser = new DOMParser();
+    const doc = parser.parseFromString(rawHtml, 'text/html');
+    const root = doc.body || doc.documentElement;
+    if (!root) return '';
+
+    const chunks: string[] = [];
+
+    const walk = (node: Node) => {
+      if (node.nodeType === Node.TEXT_NODE) {
+        const text = (node.textContent || '').replace(/\u00a0/g, ' ');
+        if (text) chunks.push(text);
+        return;
+      }
+      if (node.nodeType !== Node.ELEMENT_NODE) return;
+
+      const el = node as Element;
+      const tag = el.tagName.toLowerCase();
+      if (tag === 'style' || tag === 'head' || BLOCKED_TAGS.has(tag)) {
+        return;
+      }
+      if (tag === 'br') {
+        chunks.push('\n');
+        return;
+      }
+
+      const isBlock = BLOCK_BREAK_TAGS.has(tag);
+      if (isBlock && chunks.length > 0 && !chunks[chunks.length - 1].endsWith('\n')) {
+        chunks.push('\n');
+      }
+      if (tag === 'li') {
+        chunks.push('・');
+      }
+
+      if (tag === 'a') {
+        const href = (el.getAttribute('href') || '').trim();
+        const label = (el.textContent || '').replace(/\s+/g, ' ').trim();
+        if (label) {
+          chunks.push(label);
+        }
+        if (isExternalHttpUrl(href) && (!label || !label.includes(href))) {
+          chunks.push(label ? ` (${href})` : href);
+        }
+        return;
+      }
+
+      for (const child of Array.from(el.childNodes)) {
+        walk(child);
+      }
+
+      if (tag === 'td' || tag === 'th') {
+        chunks.push(' ');
+      } else if (isBlock) {
+        chunks.push('\n');
+      }
+    };
+
+    walk(root);
+
+    return chunks
+      .join('')
+      .replace(/\r\n?/g, '\n')
+      .split('\n')
+      .map((line) => line.replace(/[ \t]+/g, ' ').trim())
+      .join('\n')
+      .replace(/\n{3,}/g, '\n\n')
+      .trim();
+  } catch {
+    return '';
+  }
+}
+

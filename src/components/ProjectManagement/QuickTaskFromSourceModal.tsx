@@ -412,13 +412,18 @@ export const QuickTaskFromSourceModal: React.FC<QuickTaskFromSourceModalProps> =
 
           {/* 内容・補足 */}
           <div>
-            <label className="block text-[11px] font-bold text-slate-700 mb-1">
-              内容・補足
-            </label>
+            <div className="flex items-center justify-between gap-2 mb-1">
+              <label className="block text-[11px] font-bold text-slate-700">
+                内容・補足
+              </label>
+              <span className="text-[10px] text-slate-400 tabular-nums">
+                {description.length.toLocaleString()}文字
+              </span>
+            </div>
             <textarea
               value={description}
               onChange={e => setDescription(e.target.value)}
-              rows={4}
+              rows={8}
               placeholder="詳細なメモやリンクなど"
               className="w-full px-3 py-2 border border-slate-200 rounded-lg text-slate-700 leading-relaxed focus:outline-none focus:border-indigo-400 resize-y"
             />

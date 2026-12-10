@@ -4,10 +4,10 @@
  * その日の何番目のバージョンかを示すデイリー番号 (#1, #2, ...) を更新してください。
  */
 export const APP_VERSION = {
-  version: '2026.12.09.9',
-  date: '2026-12-09',
-  releaseNumber: 9,
+  version: '2026.12.10.2',
+  date: '2026-12-10',
+  releaseNumber: 2,
   timeZone: 'Asia/Tokyo (JST)',
-  display: 'v2026.12.09 #9 (JST)',
-  description: '個人メール送信機能（新規作成・返信・全員返信・転送・添付合計10MB・自分宛て自動BCC初期ON・ローカル送信済み/下書き・署名設定・管理画面SMTP対応）を追加'
+  display: 'v2026.12.10 #2 (JST)',
+  description: '長文メールからのタスク化（最大30,000文字）・予定登録（最大10,000文字）の本文引き継ぎ上限を大幅に引き上げ、タスク化モーダルの内容入力欄を拡張'
 } as const;

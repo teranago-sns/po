@@ -52,6 +52,8 @@ import {
   clearLocalMailCacheForUser,
   deleteLocalDraft,
   deleteLocalSentMail,
+  getDisplayableAttachments,
+  getMailPlainText,
   loadLocalDrafts,
   loadLocalMailMeta,
   loadLocalMails,
@@ -173,7 +175,7 @@ function normalizeMessageId(id?: string): string {
 
 function quoteOriginalMailText(mail: LocalPersonalMailRecord): string {
   const headerLine = `${formatMailFullDateJst(mail.date)} ${mail.fromText}:`;
-  const rawBody = (mail.textBody || '').trim();
+  const rawBody = getMailPlainText(mail);
   if (!rawBody) {
     return `${headerLine}\n> `;
   }
@@ -193,7 +195,7 @@ function formatForwardMailText(mail: LocalPersonalMailRecord): string {
   ];
   if (mail.toText) lines.push(`宛先: ${mail.toText}`);
   if (mail.ccText) lines.push(`CC: ${mail.ccText}`);
-  lines.push('', (mail.textBody || '').trim());
+  lines.push('', getMailPlainText(mail));
   return lines.join('\n');
 }
 
@@ -1026,9 +1028,14 @@ export const PersonalMailView: React.FC<PersonalMailViewProps> = ({
     }
   };
 
-  // クイック予定登録モーダル起動
+  // クイック予定登録モーダル起動（長文メールも途切れにくいよう10,000文字まで取り込み）
   const openQuickEventModal = (mail: LocalPersonalMailRecord) => {
-    const bodyExcerpt = (mail.textBody || '').trim().slice(0, 500);
+    const fullPlain = getMailPlainText(mail);
+    const EVENT_BODY_LIMIT = 10000;
+    const bodyExcerpt =
+      fullPlain.length > EVENT_BODY_LIMIT
+        ? `${fullPlain.slice(0, EVENT_BODY_LIMIT)}\n…（長文のため一部省略）`
+        : fullPlain;
     setEventTitle(mail.subject || 'メールからの予定');
     setEventDate(getLocalDateStr(new Date()));
     setEventStartTime('10:00');
@@ -1088,9 +1095,14 @@ export const PersonalMailView: React.FC<PersonalMailViewProps> = ({
     const sourceList = filterMode === 'excluded' ? excludedMails : visibleMails;
     return sourceList.filter((m) => {
       if (filterMode === 'starred' && !m.isStarred) return false;
-      if (filterMode === 'attachments' && !m.hasAttachments) return false;
+      if (filterMode === 'attachments') {
+        const hasRealAtt = m.bodyFetched
+          ? getDisplayableAttachments(m.attachments).length > 0
+          : Boolean(m.hasAttachments);
+        if (!hasRealAtt) return false;
+      }
       if (!q) return true;
-      const haystack = [m.subject, m.fromText, m.toText, m.textBody || ''].join(' ').toLowerCase();
+      const haystack = [m.subject, m.fromText, m.toText, getMailPlainText(m)].join(' ').toLowerCase();
       return haystack.includes(q);
     });
   }, [visibleMails, excludedMails, filterMode, searchQuery]);
@@ -1127,7 +1139,7 @@ export const PersonalMailView: React.FC<PersonalMailViewProps> = ({
         return [r.subject, r.to.join(' '), r.cc.join(' '), r.textBody].join(' ').toLowerCase().includes(q);
       }
       const m = item.record;
-      return [m.subject, m.toText, m.ccText || '', m.textBody || ''].join(' ').toLowerCase().includes(q);
+      return [m.subject, m.toText, m.ccText || '', getMailPlainText(m)].join(' ').toLowerCase().includes(q);
     });
   }, [sentMails, mails, selfEmailsLower, searchQuery]);
 
@@ -1146,10 +1158,15 @@ export const PersonalMailView: React.FC<PersonalMailViewProps> = ({
     return buildSafeMailSrcDoc(selectedMail.htmlBody, { allowExternalImages });
   }, [selectedMail?.htmlBody, viewFormat, allowExternalImages]);
 
-  // タスク化モーダル用初期本文
+  // タスク化モーダル用初期本文（HTMLのみのメールもプレーンテキスト抽出し、長文は30,000文字まで全文取り込み）
   const quickTaskDescription = useMemo(() => {
     if (!selectedMail) return '';
-    const snippet = (selectedMail.textBody || '').trim().slice(0, 1200);
+    const fullPlain = getMailPlainText(selectedMail);
+    const TASK_BODY_LIMIT = 30000;
+    const snippet =
+      fullPlain.length > TASK_BODY_LIMIT
+        ? `${fullPlain.slice(0, TASK_BODY_LIMIT)}\n…（長文のため一部省略）`
+        : fullPlain;
     return `【メールから作成】\n差出人: ${selectedMail.fromText}\n受信日時: ${formatMailFullDateJst(
       selectedMail.date
     )}\n\n${snippet}`;
@@ -1626,7 +1643,9 @@ export const PersonalMailView: React.FC<PersonalMailViewProps> = ({
                         </span>
                       </div>
                       <div className="flex items-center gap-1 shrink-0">
-                        {mail.hasAttachments && (
+                        {(mail.bodyFetched
+                          ? getDisplayableAttachments(mail.attachments).length > 0
+                          : mail.hasAttachments) && (
                           <Paperclip className="w-3 h-3 text-slate-400" />
                         )}
                         <span className="text-[10px] text-slate-400 tabular-nums whitespace-nowrap">
@@ -1680,7 +1699,7 @@ export const PersonalMailView: React.FC<PersonalMailViewProps> = ({
                     <div className="mt-1 flex items-center gap-1.5 text-[10px] text-slate-400">
                       {mail.bodyFetched ? (
                         <span className="truncate text-slate-500">
-                          {(mail.textBody || '').replace(/\s+/g, ' ').slice(0, 60) || '(本文保存済み)'}
+                          {getMailPlainText(mail).replace(/\s+/g, ' ').slice(0, 60) || '(本文保存済み)'}
                         </span>
                       ) : mail.missingOnServer ? (
                         <span className="text-amber-600 font-medium">サーバー削除済み（本文未取得）</span>
@@ -1893,6 +1912,20 @@ export const PersonalMailView: React.FC<PersonalMailViewProps> = ({
                       </>
                     )}
                   </button>
+                  {selectedMail.bodyFetched && !selectedMail.missingOnServer && (
+                    <button
+                      type="button"
+                      onClick={() => fetchMailBody(selectedMail)}
+                      disabled={fetchingBodyUidl === selectedMail.uidl}
+                      className="inline-flex items-center gap-1 px-2 py-1.5 rounded-lg text-xs font-semibold text-slate-500 hover:bg-white hover:text-indigo-700 border border-transparent hover:border-slate-200 disabled:opacity-50 transition-colors cursor-pointer whitespace-nowrap"
+                      title="サーバーからこのメールの本文を再取得します"
+                    >
+                      <RefreshCw
+                        className={`w-3.5 h-3.5 ${fetchingBodyUidl === selectedMail.uidl ? 'animate-spin' : ''}`}
+                      />
+                      <span className="hidden sm:inline">再取得</span>
+                    </button>
+                  )}
                 </div>
 
                 {/* 返信・転送・TERAPO連携アクション */}
@@ -2073,20 +2106,36 @@ export const PersonalMailView: React.FC<PersonalMailViewProps> = ({
                     srcDoc={sanitizedHtml.srcDoc}
                     className="w-full min-h-[380px] h-[52vh] border border-slate-200 rounded-xl bg-white"
                   />
-                ) : (
+                ) : getMailPlainText(selectedMail) ? (
                   <pre className="whitespace-pre-wrap break-words font-sans text-sm leading-relaxed text-slate-800 bg-slate-50/60 border border-slate-100 rounded-xl p-4">
-                    {selectedMail.textBody || '(テキスト本文がありません)'}
+                    {getMailPlainText(selectedMail)}
                   </pre>
+                ) : (
+                  <div className="rounded-xl border border-slate-200 bg-slate-50/70 p-4 text-xs text-slate-600 flex flex-wrap items-center justify-between gap-3">
+                    <span>(本文が取得できませんでした。転送・会議招待形式の場合は再取得をお試しください)</span>
+                    {!selectedMail.missingOnServer && (
+                      <button
+                        type="button"
+                        onClick={() => fetchMailBody(selectedMail)}
+                        disabled={fetchingBodyUidl === selectedMail.uidl}
+                        className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-white border border-indigo-200 text-indigo-700 hover:bg-indigo-50 font-bold cursor-pointer disabled:opacity-50"
+                      >
+                        <RefreshCw
+                          className={`w-3.5 h-3.5 ${fetchingBodyUidl === selectedMail.uidl ? 'animate-spin' : ''}`}
+                        />
+                        本文を再取得する
+                      </button>
+                    )}
+                  </div>
                 )}
 
-                {/* 添付ファイル一覧 */}
+                {/* 添付ファイル一覧（HTML本文内埋め込みCID画像は除外） */}
                 {selectedMail.bodyFetched &&
-                  selectedMail.attachments &&
-                  selectedMail.attachments.length > 0 && (
+                  getDisplayableAttachments(selectedMail.attachments).length > 0 && (
                     <div className="pt-3 border-t border-slate-100 space-y-2">
                       <div className="text-xs font-bold text-slate-700 flex items-center gap-1.5">
                         <Paperclip className="w-4 h-4 text-indigo-600" />
-                        添付ファイル（{selectedMail.attachments.length}件）
+                        添付ファイル（{getDisplayableAttachments(selectedMail.attachments).length}件）
                       </div>
                       {selectedMail.missingOnServer && (
                         <p className="text-[11px] text-amber-700">
@@ -2094,7 +2143,7 @@ export const PersonalMailView: React.FC<PersonalMailViewProps> = ({
                         </p>
                       )}
                       <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
-                        {selectedMail.attachments.map((att) => {
+                        {getDisplayableAttachments(selectedMail.attachments).map((att) => {
                           const isBusy = loadingAttachmentIdx === att.index;
                           return (
                             <div

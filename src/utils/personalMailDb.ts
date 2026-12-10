@@ -14,11 +14,39 @@ import {
   LocalSentMailRecord,
   MailAddressInput,
   MailAddressItem,
+  MailAttachmentMeta,
   PersonalMailBodyPayload,
   PersonalMailFlagItem,
   PersonalMailHeaderPayload,
   PersonalMailSendPreferences,
 } from '../types/personalMail';
+import { extractPlainTextFromHtml } from './mailHtmlSanitizer';
+
+/** HTML本文内埋め込み画像（cid付きインライン画像）を除いた実添付ファイルのみを抽出 */
+export function getDisplayableAttachments(attachments?: MailAttachmentMeta[]): MailAttachmentMeta[] {
+  if (!Array.isArray(attachments)) return [];
+  return attachments.filter((att) => {
+    const isInlineImage =
+      Boolean(att.isInline) &&
+      typeof att.contentType === 'string' &&
+      att.contentType.toLowerCase().startsWith('image/') &&
+      Boolean(att.contentId);
+    return !isInlineImage;
+  });
+}
+
+/** textBody が空のHTMLメールでもプレーンテキストを取得できる統一ヘルパー */
+export function getMailPlainText(
+  mail: Pick<LocalPersonalMailRecord, 'textBody' | 'htmlBody'> | null | undefined
+): string {
+  if (!mail) return '';
+  const direct = (mail.textBody || '').trim();
+  if (direct) return direct;
+  if (mail.htmlBody && mail.htmlBody.trim()) {
+    return extractPlainTextFromHtml(mail.htmlBody);
+  }
+  return '';
+}
 
 const DB_NAME = 'teranago_personal_mail_v1';
 const DB_VERSION = 2;
@@ -386,10 +414,15 @@ export async function saveFetchedMailBody(
       getReq.onsuccess = () => {
         const prev = getReq.result as LocalPersonalMailRecord | undefined;
         const attachments = Array.isArray(payload.attachments) ? payload.attachments : [];
+        const displayableAttachments = getDisplayableAttachments(attachments);
         const normFrom = normalizeMailAddressList(payload.from, payload.fromText);
         const normTo = normalizeMailAddressList(payload.to, payload.toText);
         const normCc = normalizeMailAddressList(payload.cc, payload.ccText);
         const normReplyTo = normalizeMailAddressList(payload.replyTo);
+        const rawTextBody = (payload.textBody || '').trim();
+        const rawHtmlBody = payload.htmlBody || '';
+        const resolvedTextBody =
+          rawTextBody || (rawHtmlBody ? extractPlainTextFromHtml(rawHtmlBody) : '');
         const next: LocalPersonalMailRecord = {
           key,
           userId: uid,
@@ -419,10 +452,10 @@ export async function saveFetchedMailBody(
           date: payload.date || prev?.date || fetchedAt,
           timestamp: parseTimestamp(payload.date) || prev?.timestamp || parseTimestamp(fetchedAt),
           size: prev?.size,
-          hasAttachments: attachments.length > 0,
+          hasAttachments: displayableAttachments.length > 0,
           bodyFetched: true,
-          textBody: payload.textBody || '',
-          htmlBody: payload.htmlBody || '',
+          textBody: resolvedTextBody,
+          htmlBody: rawHtmlBody,
           attachments,
           isRead: true,
           isStarred: prev?.isStarred ?? false,
