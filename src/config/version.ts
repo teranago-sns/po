@@ -4,10 +4,10 @@
  * その日の何番目のバージョンかを示すデイリー番号 (#1, #2, ...) を更新してください。
  */
 export const APP_VERSION = {
-  version: '2026.12.10.4',
+  version: '2026.12.10.5',
   date: '2026-12-10',
-  releaseNumber: 4,
+  releaseNumber: 5,
   timeZone: 'Asia/Tokyo (JST)',
-  display: 'v2026.12.10 #4 (JST)',
-  description: 'カレンダー予定のIndexedDBローカルキャッシュ即時表示、起動時の優先度別ステージ取得、ポーリング間隔最適化および無変更時の再計算スキップによる表示高速化'
+  display: 'v2026.12.10 #5 (JST)',
+  description: 'カレンダー予定取得のETag/304条件付きリクエスト対応、一覧スリム取得＋詳細オンデマンド補完、初期取得期間90日短縮による大規模運用向け高速化'
 } as const;

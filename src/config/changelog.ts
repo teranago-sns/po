@@ -18,6 +18,15 @@ export interface ChangelogEntry {
 
 export const APP_CHANGELOG: ChangelogEntry[] = [
   {
+    version: 'v2026.12.10 #5 (JST)',
+    dateTime: '2026-12-10 10:38 (JST)',
+    items: [
+      'カレンダー予定一覧取得で ETag（If-None-Match）および 304 Not Modified に対応し、変更がない定期同期時のデータ転送量・再計算をゼロ化できる構成へアップデートしました。',
+      '予定一覧の軽量取得（slim=1）および詳細・編集・ドラッグ移動時のオンデマンド完全データ補完（GET /api/events/:id）に対応しました。',
+      'カレンダーの初期取得期間を過去180日から過去90日（約3ヶ月前）へ短縮し、過去月へ移動した際に自動でオンデマンド拡張取得するよう最適化しました。',
+    ],
+  },
+  {
     version: 'v2026.12.10 #4 (JST)',
     dateTime: '2026-12-10 10:32 (JST)',
     items: [

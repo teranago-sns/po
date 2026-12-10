@@ -13,6 +13,7 @@ export interface CachedCalendarEventsSnapshot {
   fromDate: string;
   loadedAll: boolean;
   fingerprint: string;
+  etag?: string;
   events: CalendarEvent[];
 }
 
@@ -155,7 +156,7 @@ export async function loadCachedCalendarEvents(
 export async function saveCachedCalendarEvents(
   userId: string,
   events: CalendarEvent[],
-  meta: { fromDate: string; loadedAll: boolean; fingerprint: string }
+  meta: { fromDate: string; loadedAll: boolean; fingerprint: string; etag?: string }
 ): Promise<void> {
   if (!userId || !Array.isArray(events)) return;
   const db = await openCacheDb();
@@ -172,6 +173,7 @@ export async function saveCachedCalendarEvents(
         fromDate: meta.fromDate,
         loadedAll: meta.loadedAll,
         fingerprint: meta.fingerprint,
+        etag: meta.etag,
         events,
       };
       store.put(record);

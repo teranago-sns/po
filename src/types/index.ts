@@ -327,6 +327,11 @@ export interface CalendarEvent {
   assetLogId?: string;
   assetDueConfirmation?: boolean;
   assetCategoryName?: string;
+
+  // 一覧スリム取得・詳細オンデマンド補完用メタ情報
+  isSlim?: boolean;
+  hasMemo?: boolean;
+  attachmentCount?: number;
 }
 
 export type ConstructionPhase = 'new' | 'remaining' | 'shukko';

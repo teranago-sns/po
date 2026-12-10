@@ -101,6 +101,10 @@ import {
   saveCachedCalendarEvents,
   clearCachedCalendarEvents,
 } from './utils/calendarEventsCache';
+import {
+  fetchFullEventDetail,
+  invalidateEventDetailCache,
+} from './utils/eventDetailHydrator';
 
 // Initialize saved color theme & font size scale
 initColorTheme();
@@ -1344,15 +1348,16 @@ export default function App() {
   const isUpdatingCalendarEventsRef = useRef(false);
   const pendingEventWritesRef = useRef(0);
   const backgroundEventRefetchTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-  // 予定キャッシュ・無変更スキップ・重複通信抑止・ポーリング間隔制御用Ref
+  // 予定キャッシュ・ETag(304)・無変更スキップ・重複通信抑止・ポーリング間隔制御用Ref
   const eventsFingerprintRef = useRef<string>('');
+  const eventsEtagRef = useRef<{ queryParam: string; etag: string } | null>(null);
   const serverEventsLoadedOnceRef = useRef<boolean>(false);
   const eventsInFlightQueryRef = useRef<string | null>(null);
   const lastEventsSyncSuccessAtRef = useRef<number>(0);
-  // 取得済みカレンダー予定の最古基準日（JSTでデフォルト180日前、過去月へ移動時に自動拡張）
+  // 取得済みカレンダー予定の最古基準日（JSTでデフォルト90日前、過去月へ移動時に自動拡張）
   const loadedEventsFromDateRef = useRef<string>(
     (() => {
-      const d = new Date(Date.now() - 180 * 24 * 60 * 60 * 1000 + 9 * 60 * 60 * 1000);
+      const d = new Date(Date.now() - 90 * 24 * 60 * 60 * 1000 + 9 * 60 * 60 * 1000);
       return `${d.getUTCFullYear()}-${String(d.getUTCMonth() + 1).padStart(2, '0')}-${String(d.getUTCDate()).padStart(2, '0')}`;
     })()
   );
@@ -1374,8 +1379,8 @@ export default function App() {
     }
 
     const queryParam = loadedEventsAllRef.current
-      ? '?all=true'
-      : `?from=${encodeURIComponent(loadedEventsFromDateRef.current)}`;
+      ? '?all=true&slim=1'
+      : `?from=${encodeURIComponent(loadedEventsFromDateRef.current)}&slim=1`;
 
     // 同一範囲の非強制リクエストが進行中なら重複発火を抑止
     if (!force && eventsInFlightQueryRef.current === queryParam) {
@@ -1386,16 +1391,42 @@ export default function App() {
     activeEventsFetchCountRef.current += 1;
     setIsEventsFetching(true);
     try {
+      const requestHeaders: Record<string, string> = { Accept: 'application/json' };
+      // サーバーが ETag を公開済みかつ同一クエリ範囲のキャッシュを保持している場合のみ If-None-Match を送信
+      const cachedEtagEntry = eventsEtagRef.current;
+      if (
+        !options?._isEmptyVerify &&
+        cachedEtagEntry &&
+        cachedEtagEntry.queryParam === queryParam &&
+        cachedEtagEntry.etag &&
+        eventsRef.current.length > 0
+      ) {
+        requestHeaders['If-None-Match'] = cachedEtagEntry.etag;
+      }
+
       const response = await fetchWithRetry(
         `${API_BASE_URL}/events${queryParam}`,
-        { headers: { 'Accept': 'application/json' } },
+        { headers: requestHeaders },
         2,
         500,
         15000
       );
+
+      // 304 Not Modified: 変更なしのため 0 バイト応答で即完了（JSONパース・React再計算を完全スキップ）
+      if (response.status === 304) {
+        const nowStamp = Date.now();
+        serverEventsLoadedOnceRef.current = true;
+        lastEventsSyncSuccessAtRef.current = nowStamp;
+        lastResourceFetchAtRef.current.calendar = nowStamp;
+        setHasLoadedEventsOnce(true);
+        handleClearError('events');
+        return;
+      }
+
       if (!response.ok) {
         throw new Error(`HTTP status ${response.status}`);
       }
+      const responseEtag = response.headers.get('ETag') || undefined;
       const data = await response.json();
       if (!Array.isArray(data)) {
         throw new Error('予定データの形式が不正です');
@@ -1501,6 +1532,12 @@ export default function App() {
             siteCode: e.siteCode || detailsObj.siteCode || undefined,
             siteName: e.siteName || detailsObj.siteName || undefined,
             constructionPhase: e.constructionPhase || detailsObj.constructionPhase || undefined,
+            isSlim: e.isSlim === true ? true : undefined,
+            hasMemo: typeof e.hasMemo === 'boolean' ? e.hasMemo : Boolean(e.memo || detailsObj.memo),
+            attachmentCount:
+              typeof e.attachmentCount === 'number'
+                ? e.attachmentCount
+                : undefined,
           };
         });
         const nextFingerprint = computeEventsFingerprint(mapped);
@@ -1508,6 +1545,9 @@ export default function App() {
         serverEventsLoadedOnceRef.current = true;
         lastEventsSyncSuccessAtRef.current = nowStamp;
         lastResourceFetchAtRef.current.calendar = nowStamp;
+        if (responseEtag) {
+          eventsEtagRef.current = { queryParam, etag: responseEtag };
+        }
 
         // 内容に一切変化がなければ setEvents をスキップし、Calendar の全再計算・再描画を回避
         const isUnchanged =
@@ -1520,13 +1560,14 @@ export default function App() {
           eventsRef.current = mapped;
           setEvents(mapped);
 
-          // IndexedDB へ最新スナップショットを非同期保存（次回起動時の即時表示用）
+          // IndexedDB へ最新スナップショットを非同期保存（次回起動時の即時表示・ETag引き継ぎ用）
           const cacheUserId = userState?.id || localStorage.getItem('logged_in_user_id') || '';
           if (cacheUserId) {
             void saveCachedCalendarEvents(String(cacheUserId), mapped, {
               fromDate: loadedEventsFromDateRef.current,
               loadedAll: loadedEventsAllRef.current,
               fingerprint: nextFingerprint,
+              etag: responseEtag,
             });
           }
         }
@@ -1534,6 +1575,8 @@ export default function App() {
         handleClearError('events');
       }
     } catch (err: any) {
+      // 予期しない ETag/CORS 起因の失敗に備え、次回は通常取得へ自動フォールバック
+      eventsEtagRef.current = null;
       console.warn('Failed to load events from API:', err);
       handleRecordError('events', `カレンダー予定取得エラー: ${err?.message || '接続エラー'}`);
     } finally {
@@ -2529,6 +2572,17 @@ export default function App() {
             eventsRef.current.length === 0
           ) {
             eventsFingerprintRef.current = cached.fingerprint || computeEventsFingerprint(cached.events);
+            if (cached.etag) {
+              const cachedQueryParam = cached.loadedAll
+                ? '?all=true&slim=1'
+                : `?from=${encodeURIComponent(cached.fromDate)}&slim=1`;
+              const currentQueryParam = loadedEventsAllRef.current
+                ? '?all=true&slim=1'
+                : `?from=${encodeURIComponent(loadedEventsFromDateRef.current)}&slim=1`;
+              if (cachedQueryParam === currentQueryParam) {
+                eventsEtagRef.current = { queryParam: cachedQueryParam, etag: cached.etag };
+              }
+            }
             eventsRef.current = cached.events;
             setEvents(cached.events);
             setHasLoadedEventsOnce(true);
@@ -2544,10 +2598,12 @@ export default function App() {
       setHasLoadedEventsOnce(false);
       setIsEventsFetching(false);
       eventsFingerprintRef.current = '';
+      eventsEtagRef.current = null;
       serverEventsLoadedOnceRef.current = false;
       lastEventsSyncSuccessAtRef.current = 0;
       eventsRef.current = [];
       setEvents([]);
+      invalidateEventDetailCache();
       void clearCachedCalendarEvents();
     }
   }, [isAuthenticated]);
@@ -3381,62 +3437,85 @@ export default function App() {
 
   // Helper to persist event to API
   const saveEventToApi = async (ev: CalendarEvent, isNew = false) => {
-    const createdByData = ev.createdBy || userState;
+    const isTempId = !ev.id || ev.id.startsWith('e-temp-') || ev.id.startsWith('e-recur-split-');
+    let resolvedEv = ev;
+
+    // スリム取得予定をそのままドラッグ移動・リサイズ等で更新する場合、
+    // 省略された長文メモ・添付ファイルが上書き消去されないよう完全詳細を補完してから PUT する
+    if (!isNew && !isTempId && ev.isSlim) {
+      const fullDetail = await fetchFullEventDetail(ev.id, ev);
+      if (fullDetail) {
+        resolvedEv = {
+          ...ev,
+          memo: fullDetail.memo,
+          attachments: fullDetail.attachments,
+          url: fullDetail.url ?? ev.url,
+          isSlim: false,
+        };
+      }
+    }
+
+    // 書き込み時は ETag と詳細キャッシュを無効化
+    eventsEtagRef.current = null;
+    if (!isTempId && resolvedEv.id) {
+      invalidateEventDetailCache(resolvedEv.id);
+    }
+
+    const createdByData = resolvedEv.createdBy || userState;
     const descObj = {
-      attendees: ev.attendees || [],
-      viewers: (ev as any).viewers || [],
-      memo: ev.memo || '',
-      attachments: ev.attachments || [],
-      isPrivate: Boolean(ev.isPrivate || (ev as any).isSecret),
-      recurrence: ev.recurrence || null,
-      recurrenceParentId: ev.recurrenceParentId || null,
-      recurrenceOriginalDate: ev.recurrenceOriginalDate || null,
-      recurrenceExceptions: ev.recurrenceExceptions || [],
+      attendees: resolvedEv.attendees || [],
+      viewers: (resolvedEv as any).viewers || [],
+      memo: resolvedEv.memo || '',
+      attachments: resolvedEv.attachments || [],
+      isPrivate: Boolean(resolvedEv.isPrivate || (resolvedEv as any).isSecret),
+      recurrence: resolvedEv.recurrence || null,
+      recurrenceParentId: resolvedEv.recurrenceParentId || null,
+      recurrenceOriginalDate: resolvedEv.recurrenceOriginalDate || null,
+      recurrenceExceptions: resolvedEv.recurrenceExceptions || [],
       createdBy: createdByData,
       createdById: createdByData?.id,
-      siteId: ev.siteId || null,
-      siteCode: ev.siteCode || null,
-      siteName: ev.siteName || null,
-      constructionPhase: ev.constructionPhase || null,
+      siteId: resolvedEv.siteId || null,
+      siteCode: resolvedEv.siteCode || null,
+      siteName: resolvedEv.siteName || null,
+      constructionPhase: resolvedEv.constructionPhase || null,
     };
 
-    const safeStart = ensureJstIsoString(ev.start);
-    const safeEnd = ensureJstIsoString(ev.end || ev.start);
+    const safeStart = ensureJstIsoString(resolvedEv.start);
+    const safeEnd = ensureJstIsoString(resolvedEv.end || resolvedEv.start);
 
     const payload = {
-      title: ev.title,
+      title: resolvedEv.title,
       startAt: safeStart,
       endAt: safeEnd,
       start: safeStart,
       end: safeEnd,
-      isAllDay: ev.isAllDay ? 1 : 0,
-      isPrivate: (ev.isPrivate || (ev as any).isSecret) ? 1 : 0,
-      category: ev.type,
-      office: (!ev.office || ev.office === 'all') ? '全社' : ev.office,
-      division: (!ev.division || ev.division === 'all') ? '全部署' : ev.division,
-      location: ev.location || '',
-      attendees: ev.attendees || [],
-      memo: ev.memo || '',
-      attachments: ev.attachments || [],
-      recurrence: ev.recurrence || null,
-      recurrenceParentId: ev.recurrenceParentId || null,
-      recurrenceOriginalDate: ev.recurrenceOriginalDate || null,
-      recurrenceExceptions: ev.recurrenceExceptions || [],
-      status: ev.status || 'published',
-      targetYearMonth: ev.targetYearMonth || null,
-      draftSavedAt: ev.draftSavedAt || null,
+      isAllDay: resolvedEv.isAllDay ? 1 : 0,
+      isPrivate: (resolvedEv.isPrivate || (resolvedEv as any).isSecret) ? 1 : 0,
+      category: resolvedEv.type,
+      office: (!resolvedEv.office || resolvedEv.office === 'all') ? '全社' : resolvedEv.office,
+      division: (!resolvedEv.division || resolvedEv.division === 'all') ? '全部署' : resolvedEv.division,
+      location: resolvedEv.location || '',
+      attendees: resolvedEv.attendees || [],
+      memo: resolvedEv.memo || '',
+      attachments: resolvedEv.attachments || [],
+      recurrence: resolvedEv.recurrence || null,
+      recurrenceParentId: resolvedEv.recurrenceParentId || null,
+      recurrenceOriginalDate: resolvedEv.recurrenceOriginalDate || null,
+      recurrenceExceptions: resolvedEv.recurrenceExceptions || [],
+      status: resolvedEv.status || 'published',
+      targetYearMonth: resolvedEv.targetYearMonth || null,
+      draftSavedAt: resolvedEv.draftSavedAt || null,
       createdBy: createdByData,
       createdById: createdByData?.id,
       userId: createdByData?.id,
-      siteId: ev.siteId || null,
-      siteCode: ev.siteCode || null,
-      siteName: ev.siteName || null,
-      constructionPhase: ev.constructionPhase || null,
+      siteId: resolvedEv.siteId || null,
+      siteCode: resolvedEv.siteCode || null,
+      siteName: resolvedEv.siteName || null,
+      constructionPhase: resolvedEv.constructionPhase || null,
       description: JSON.stringify(descObj),
       details: JSON.stringify(descObj)
     };
 
-    const isTempId = !ev.id || ev.id.startsWith('e-temp-') || ev.id.startsWith('e-recur-split-');
     if (isNew || isTempId) {
       return fetch(`${API_BASE_URL}/events`, {
         method: 'POST',
@@ -3444,7 +3523,7 @@ export default function App() {
         body: JSON.stringify(payload)
       });
     } else {
-      return fetch(`${API_BASE_URL}/events/${ev.id}`, {
+      return fetch(`${API_BASE_URL}/events/${resolvedEv.id}`, {
         method: 'PUT',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(payload)
@@ -3637,6 +3716,7 @@ export default function App() {
       const originalEvents = [...events];
       const plan = planRecurrenceDelete(events, eventId, scope, targetDate);
       eventsFingerprintRef.current = '';
+      eventsEtagRef.current = null;
       setEvents(plan.updatedEvents);
 
       try {
@@ -3651,6 +3731,7 @@ export default function App() {
             .map(delId => isExpandedRecurrenceId(delId) ? extractParentIdFromInstanceId(delId) : delId)
             .filter(delId => delId && !delId.startsWith('e-temp-'))
         ));
+        realDeleteIds.forEach(delId => invalidateEventDetailCache(delId));
 
         await Promise.all(
           realDeleteIds.map(delId =>
@@ -3660,7 +3741,7 @@ export default function App() {
           )
         );
 
-        await refetchEvents();
+        await refetchEvents(usersList, true);
       } catch (err) {
         console.error('Failed to delete event via API, rolling back:', err);
         setEvents(originalEvents);

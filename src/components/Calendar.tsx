@@ -1750,9 +1750,9 @@ export function Calendar({
   const viewRangeStartStr = useMemo(() => getLocalDateStr(viewWindowStart), [viewWindowStart]);
   const viewRangeEndStr = useMemo(() => getLocalDateStr(viewWindowEnd), [viewWindowEnd]);
 
-  // 過去月へ遡った際に、未取得の過去期間があればオンデマンドで拡張取得
+  // 過去月へ遡った際に、未取得の過去期間があればオンデマンドで拡張取得（初期90日前取得に連動）
   const earliestRequestedFromRef = useRef<string>(
-    getLocalDateStr(new Date(Date.now() - 170 * 24 * 60 * 60 * 1000))
+    getLocalDateStr(new Date(Date.now() - 80 * 24 * 60 * 60 * 1000))
   );
   useEffect(() => {
     if (viewRangeStartStr < earliestRequestedFromRef.current && onRefetchEvents) {

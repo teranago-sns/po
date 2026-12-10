@@ -14,6 +14,7 @@ import { UrlPastePopup, useUrlPasteHandler } from './common/UrlPastePopup';
 import { MemberSelector } from './MemberSelector';
 import { resolveOffice, resolveOfficeName, resolveDivision, resolveDivisionName } from '../utils/masterResolver';
 import { getSiteCodes, getPrimarySiteCode, siteHasCode } from '../utils/siteUtils';
+import { fetchFullEventDetail } from '../utils/eventDetailHydrator';
 
 export interface EventModalProps {
   isOpen: boolean;
@@ -252,8 +253,9 @@ export function EventModal({
   }>({ isOpen: false, mode: 'edit' });
   const [isConfirmDeleteOpen, setIsConfirmDeleteOpen] = useState(false);
 
-  // アップロード・プレビュー状態
+  // アップロード・プレビュー・スリム詳細補完状態
   const [isUploading, setIsUploading] = useState(false);
+  const [isHydratingDetail, setIsHydratingDetail] = useState(false);
   const [isDraggingOver, setIsDraggingOver] = useState(false);
   const [previewFile, setPreviewFile] = useState<AttachmentFile | null>(null);
   const [isPreviewOpen, setIsPreviewOpen] = useState(false);
@@ -267,6 +269,32 @@ export function EventModal({
   useEffect(() => {
     setCurrentEditingEvent(isCopyMode ? null : (editingEvent || null));
   }, [editingEvent, isCopyMode]);
+
+  // スリム取得予定を編集・複製する際、保存による本文・添付の欠落を防ぐため完全データを自動補完
+  useEffect(() => {
+    if (!isOpen || !editingEvent || !editingEvent.isSlim || editingEvent.isIcal) {
+      setIsHydratingDetail(false);
+      return;
+    }
+    let cancelled = false;
+    setIsHydratingDetail(true);
+    void fetchFullEventDetail(editingEvent.id, editingEvent).then((detail) => {
+      if (cancelled) return;
+      if (detail) {
+        setMemo(detail.memo);
+        setAttachments(detail.attachments);
+        setCurrentEditingEvent((prev) =>
+          prev && prev.id === editingEvent.id
+            ? { ...prev, memo: detail.memo, attachments: detail.attachments, url: detail.url ?? prev.url, isSlim: false }
+            : prev
+        );
+      }
+      setIsHydratingDetail(false);
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [isOpen, editingEvent?.id, editingEvent?.isSlim, editingEvent?.isIcal]);
 
   // 開始日時が変更されたときに、曜日の初期値を自動追従
   useEffect(() => {
@@ -1852,9 +1880,9 @@ export function EventModal({
                   外部予定 (編集不可)
                 </button>
               ) : (
-                <button type="submit" disabled={isUploading} className="px-5 py-2 text-xs font-bold text-white bg-indigo-600 hover:bg-indigo-700 rounded-lg transition-colors shadow-sm disabled:opacity-50 flex items-center gap-1.5 cursor-pointer">
-                  {isUploading && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
-                  {isUploading ? '処理中...' : (currentEditingEvent ? '更新する' : '保存する')}
+                <button type="submit" disabled={isUploading || isHydratingDetail} className="px-5 py-2 text-xs font-bold text-white bg-indigo-600 hover:bg-indigo-700 rounded-lg transition-colors shadow-sm disabled:opacity-50 flex items-center gap-1.5 cursor-pointer">
+                  {(isUploading || isHydratingDetail) && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
+                  {isHydratingDetail ? '詳細読込中...' : isUploading ? '処理中...' : (currentEditingEvent ? '更新する' : '保存する')}
                 </button>
               )}
             </div>

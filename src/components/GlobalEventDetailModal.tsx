@@ -18,7 +18,8 @@ import {
   Link2,
   Lock,
   Eye,
-  HardHat
+  HardHat,
+  Loader2
 } from 'lucide-react';
 import { CalendarEvent, EventType, User, AttachmentFile } from '../types';
 import { getAvatarUrl, handleAvatarError } from '../utils/avatar';
@@ -31,6 +32,7 @@ import { isPreviewable } from '../utils/fileUpload';
 import { formatTimeJST, getLocalDateStr } from '../utils/dateUtils';
 import { RecurrenceActionModal, RecurrenceActionScope } from './RecurrenceActionModal';
 import { ConfirmModal } from './ConfirmModal';
+import { fetchFullEventDetail } from '../utils/eventDetailHydrator';
 
 export interface GlobalEventDetailModalProps {
   isOpen: boolean;
@@ -85,6 +87,13 @@ export function GlobalEventDetailModal({
   const [isPreviewOpen, setIsPreviewOpen] = useState(false);
   const [isRecurrenceModalOpen, setIsRecurrenceModalOpen] = useState(false);
   const [isConfirmDeleteOpen, setIsConfirmDeleteOpen] = useState(false);
+  const [hydratedDetail, setHydratedDetail] = useState<{
+    eventId: string;
+    memo: string;
+    attachments: AttachmentFile[];
+    url?: string;
+  } | null>(null);
+  const [isLoadingFullDetail, setIsLoadingFullDetail] = useState(false);
 
   useEffect(() => {
     if (isOpen && event && currentUser?.id) {
@@ -95,7 +104,43 @@ export function GlobalEventDetailModal({
     }
   }, [isOpen, event, currentUser?.id]);
 
+  // スリム一覧から開いた場合は GET /api/events/:id で本文・添付の完全版を自動補完
+  useEffect(() => {
+    if (!isOpen || !event || !event.isSlim || event.isIcal || event.isSchedulePoll || event.isAssetInspection) {
+      setIsLoadingFullDetail(false);
+      return;
+    }
+    let cancelled = false;
+    setIsLoadingFullDetail(true);
+    void fetchFullEventDetail(event.id, event).then((detail) => {
+      if (cancelled) return;
+      if (detail) {
+        setHydratedDetail({
+          eventId: event.id,
+          memo: detail.memo,
+          attachments: detail.attachments,
+          url: detail.url,
+        });
+      }
+      setIsLoadingFullDetail(false);
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [isOpen, event?.id, event?.isSlim, event?.isIcal, event?.isSchedulePoll, event?.isAssetInspection]);
+
   if (!isOpen || !event) return null;
+
+  const resolvedEvent: CalendarEvent =
+    hydratedDetail && hydratedDetail.eventId === event.id
+      ? {
+          ...event,
+          memo: hydratedDetail.memo,
+          attachments: hydratedDetail.attachments,
+          url: hydratedDetail.url ?? event.url,
+          isSlim: false,
+        }
+      : event;
 
   const isRecurring = Boolean(
     isRecurringEvent(event) ||
@@ -443,27 +488,40 @@ export function GlobalEventDetailModal({
           )}
 
           {/* Memo / Description */}
-          {event.memo && (
+          {(resolvedEvent.memo || (isLoadingFullDetail && resolvedEvent.hasMemo)) && (
             <div className="space-y-2">
               <h4 className="text-xs font-bold text-slate-500 flex items-center gap-1.5">
                 <FileText className="w-4 h-4 text-indigo-500" />
                 詳細・メモ
+                {isLoadingFullDetail && (
+                  <span className="inline-flex items-center gap-1 text-[11px] font-medium text-indigo-500 ml-1">
+                    <Loader2 className="w-3 h-3 animate-spin" />
+                    全文を読み込み中...
+                  </span>
+                )}
               </h4>
-              <div className="p-4 bg-slate-50 border border-slate-200/80 rounded-xl text-xs text-slate-700 whitespace-pre-wrap leading-relaxed">
-                {renderContentWithLinks(event.memo)}
-              </div>
+              {resolvedEvent.memo && (
+                <div className="p-4 bg-slate-50 border border-slate-200/80 rounded-xl text-xs text-slate-700 whitespace-pre-wrap leading-relaxed">
+                  {renderContentWithLinks(resolvedEvent.memo)}
+                </div>
+              )}
             </div>
           )}
 
           {/* Attachments Section */}
-          {event.attachments && event.attachments.length > 0 && (
+          {((resolvedEvent.attachments && resolvedEvent.attachments.length > 0) ||
+            (isLoadingFullDetail && (resolvedEvent.attachmentCount || 0) > 0)) && (
             <div className="space-y-2 border-t border-slate-100 pt-3">
               <h4 className="text-xs font-bold text-slate-500 flex items-center gap-1.5">
                 <Paperclip className="w-4 h-4 text-indigo-500" />
-                添付ファイル ({event.attachments.length})
+                添付ファイル ({resolvedEvent.attachments?.length || resolvedEvent.attachmentCount || 0})
+                {isLoadingFullDetail && (!resolvedEvent.attachments || resolvedEvent.attachments.length === 0) && (
+                  <Loader2 className="w-3 h-3 animate-spin text-indigo-500 ml-1" />
+                )}
               </h4>
+              {resolvedEvent.attachments && resolvedEvent.attachments.length > 0 && (
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
-                {event.attachments.map(att => (
+                {resolvedEvent.attachments.map(att => (
                   <div
                     key={att.id}
                     className="flex items-center justify-between p-3 bg-white border border-slate-200 hover:border-indigo-300 rounded-xl transition-all"
@@ -502,6 +560,7 @@ export function GlobalEventDetailModal({
                   </div>
                 ))}
               </div>
+              )}
             </div>
           )}
         </div>
@@ -540,7 +599,7 @@ export function GlobalEventDetailModal({
               <button
                 type="button"
                 onClick={() => {
-                  onCopyAndAdd(event);
+                  onCopyAndAdd(resolvedEvent);
                   onClose();
                 }}
                 className="flex items-center gap-1.5 px-3.5 py-2 text-xs font-bold text-indigo-700 bg-indigo-50 hover:bg-indigo-100 border border-indigo-200 hover:border-indigo-300 rounded-xl transition-all shadow-2xs cursor-pointer"
@@ -554,7 +613,7 @@ export function GlobalEventDetailModal({
               <button
                 type="button"
                 onClick={() => {
-                  onEdit(event);
+                  onEdit(resolvedEvent);
                   onClose();
                 }}
                 className="flex items-center gap-1.5 px-4 py-2 bg-indigo-600 hover:bg-indigo-700 text-white font-bold text-xs rounded-xl shadow-xs transition-colors cursor-pointer"
