@@ -31,16 +31,20 @@ import {
   Eye,
   Undo2,
   RotateCcw,
-  Car
+  Car,
+  HardHat
 } from 'lucide-react';
 import { getAvatarUrl, handleAvatarError } from '../utils/avatar';
 import { triggerOpenUserModal } from '../utils/userModal';
 import { MaintenanceDailyReportView } from './MaintenanceDailyReport';
+import { ConstructionDailyReportView } from './ConstructionDailyReport';
 import { DrivingLogReportView } from './DrivingLogReport';
 import { markReportAsRead } from '../utils/notifications';
 import { getLocalDateStr } from '../utils/dateUtils';
 import { ConfirmModal, ConfirmModalState } from './ConfirmModal';
-import { isUserInMaintenanceDivision, resolveDivision } from '../utils/masterResolver';
+import { isUserInMaintenanceDivision, isUserInConstructionDivision, resolveDivision } from '../utils/masterResolver';
+import { deleteConstructionReportProgress } from '../utils/constructionReportApi';
+import { ConstructionDailyReportData } from '../types/constructionReport';
 import { VoiceInputButton } from './common/VoiceInputButton';
 import { API_BASE_URL } from '../config/api';
 import { AssetItem, AssetCategory } from '../types/asset';
@@ -124,9 +128,11 @@ export function DailyReportView({
   approvalFlows = [],
   itemMasters = [],
 }: DailyReportProps) {
-  // モード切り替え: 'weekly' (週報) | 'maintenance' (保守日報) | 'driving_log' (運転記録簿)（マスターID/コード/名称対応）
-  const [reportMode, setReportMode] = useState<'weekly' | 'maintenance' | 'driving_log'>(() => {
-    return isUserInMaintenanceDivision(currentUser, divisions) ? 'maintenance' : 'weekly';
+  // モード切り替え: 'weekly' (週報) | 'maintenance' (保守日報) | 'construction' (工務日報) | 'driving_log' (運転記録簿)（マスターID/コード/名称対応）
+  const [reportMode, setReportMode] = useState<'weekly' | 'maintenance' | 'construction' | 'driving_log'>(() => {
+    if (isUserInMaintenanceDivision(currentUser, divisions)) return 'maintenance';
+    if (isUserInConstructionDivision(currentUser, divisions)) return 'construction';
+    return 'weekly';
   });
 
   // 車両資産データの取得（運転記録簿タブの車両使用者判定・自動連携用）
@@ -179,16 +185,21 @@ export function DailyReportView({
   const [activeMaintenanceReport, setActiveMaintenanceReport] = useState<DailyReport | null>(null);
   const [isEditingMaintenance, setIsEditingMaintenance] = useState<boolean>(false);
 
+  // 工務日報編集・表示用ステート
+  const [activeConstructionReport, setActiveConstructionReport] = useState<DailyReport | null>(null);
+  const [isEditingConstruction, setIsEditingConstruction] = useState<boolean>(false);
+
   // フィルタタブ: 'my' (自分の週報・デフォルト) | 'subordinates' (部下) | 'pending_review' (自分宛て未確認) | 'all' (全体)
   const [activeFilter, setActiveFilter] = useState<'my' | 'subordinates' | 'pending_review' | 'all'>('my');
   const [maintenanceFilter, setMaintenanceFilter] = useState<'my' | 'subordinates' | 'all'>('my');
+  const [constructionFilter, setConstructionFilter] = useState<'my' | 'subordinates' | 'all'>('my');
   const [selectedWeek, setSelectedWeek] = useState<string>('all');
   const [searchQuery, setSearchQuery] = useState<string>('');
   const [visibleReportCount, setVisibleReportCount] = useState<number>(20);
 
   useEffect(() => {
     setVisibleReportCount(20);
-  }, [reportMode, activeFilter, maintenanceFilter, selectedWeek, searchQuery]);
+  }, [reportMode, activeFilter, maintenanceFilter, constructionFilter, selectedWeek, searchQuery]);
   
   // モーダル状態
   const [isModalOpen, setIsModalOpen] = useState(false);
@@ -230,6 +241,10 @@ export function DailyReportView({
 
         if (target.reportType === 'driving_log' || target.drivingLogData || target.constructionData?.__kind === 'driving_log') {
           setReportMode('driving_log');
+        } else if (target.reportType === 'construction_daily' || target.constructionData?.__kind === 'construction_daily') {
+          setReportMode('construction');
+          setActiveConstructionReport(target);
+          setIsEditingConstruction(true);
         } else if (target.reportType === 'maintenance_daily') {
           setReportMode('maintenance');
           setActiveMaintenanceReport(target);
@@ -263,9 +278,11 @@ export function DailyReportView({
     return reports.filter(report => {
       if (
         report.reportType === 'maintenance_daily' ||
+        report.reportType === 'construction_daily' ||
         report.reportType === 'driving_log' ||
         report.drivingLogData ||
-        report.constructionData?.__kind === 'driving_log'
+        report.constructionData?.__kind === 'driving_log' ||
+        report.constructionData?.__kind === 'construction_daily'
       ) {
         return false;
       }
@@ -347,6 +364,57 @@ export function DailyReportView({
   const myMaintenanceReportsCount = useMemo(() => {
     return accessibleMaintenanceReports.filter(r => (r.author?.id || (r as any).authorId) === currentUser.id).length;
   }, [accessibleMaintenanceReports, currentUser.id]);
+
+  // 工務日報リストの抽出
+  const accessibleConstructionReports = useMemo(() => {
+    return reports.filter(report => {
+      const isConstruction =
+        report.reportType === 'construction_daily' ||
+        report.constructionData?.__kind === 'construction_daily';
+      if (!isConstruction) return false;
+      const authorId = report.author?.id || (report as any).authorId;
+      const supervisorId = report.supervisorId || report.supervisor?.id || (report.author as any)?.supervisorId;
+      const isMine = authorId === currentUser.id;
+      const isMySubordinate = supervisorId === currentUser.id;
+      const isConstructionDept = isUserInConstructionDivision(currentUser, divisions);
+      const isAdmin = currentUser.role === 'admin';
+
+      // 他人の下書きは非開示
+      if (!isMine && report.status === 'draft') {
+        return false;
+      }
+      return isMine || isMySubordinate || isConstructionDept || isAdmin;
+    });
+  }, [reports, currentUser, divisions]);
+
+  const filteredConstructionReports = useMemo(() => {
+    return accessibleConstructionReports.filter(report => {
+      const authorId = report.author?.id || (report as any).authorId;
+      const supervisorId = report.supervisorId || report.supervisor?.id;
+      const isMine = authorId === currentUser.id;
+      const isSubordinate = supervisorId === currentUser.id;
+
+      if (constructionFilter === 'my' && !isMine) return false;
+      if (constructionFilter === 'subordinates' && !isSubordinate) return false;
+
+      if (searchQuery.trim()) {
+        const q = searchQuery.toLowerCase();
+        const authorName = (report.author?.name || (report as any).authorName || '').toLowerCase();
+        const tasks = (report.tasks || '').toLowerCase();
+        const dateStr = (report.date || '').toLowerCase();
+        const cData = report.constructionData as ConstructionDailyReportData | undefined;
+        const siteNames = (cData?.siteBlocks || []).map(b => b.siteName).join(' ').toLowerCase();
+        if (!authorName.includes(q) && !tasks.includes(q) && !dateStr.includes(q) && !siteNames.includes(q)) {
+          return false;
+        }
+      }
+      return true;
+    });
+  }, [accessibleConstructionReports, constructionFilter, searchQuery, currentUser.id]);
+
+  const myConstructionReportsCount = useMemo(() => {
+    return accessibleConstructionReports.filter(r => (r.author?.id || (r as any).authorId) === currentUser.id).length;
+  }, [accessibleConstructionReports, currentUser.id]);
 
   // フィルタリング適用後の週報リスト
   const filteredReports = useMemo(() => {
@@ -568,6 +636,65 @@ export function DailyReportView({
     );
   }
 
+  // 工務日報の編集・閲覧画面表示ハンドラ
+  if (reportMode === 'construction' && isEditingConstruction) {
+    return (
+      <ConstructionDailyReportView
+        key={activeConstructionReport?.id || 'new_construction_report'}
+        report={activeConstructionReport}
+        currentUser={currentUser}
+        allUsers={allUsers}
+        calendarEvents={calendarEvents}
+        offices={offices}
+        divisions={divisions}
+        positions={positions}
+        onSaveReport={async (reportData, options) => {
+          const isUpdatingExisting = Boolean(
+            activeConstructionReport?.id || reportData.isUpdate
+          );
+          const targetId = reportData.id || activeConstructionReport?.id;
+          if (isUpdatingExisting && targetId && onUpdateReport) {
+            await onUpdateReport(targetId, reportData);
+          } else if (onAddReport) {
+            await onAddReport(reportData);
+          }
+          if (!options?.keepOpen) {
+            setIsEditingConstruction(false);
+            setActiveConstructionReport(null);
+          }
+        }}
+        onReviewReport={async (id, comment) => {
+          if (onReviewReport) {
+            await onReviewReport(id, comment);
+          }
+          setIsEditingConstruction(false);
+          setActiveConstructionReport(null);
+        }}
+        onRemandReport={async (id, comment) => {
+          if (onUpdateReport && activeConstructionReport) {
+            const feedback = comment?.trim()
+              ? `[差し戻し: ${currentUser.name} (${currentUser.position || '上長'})] ${comment.trim()}`
+              : `[差し戻し: ${currentUser.name} (${currentUser.position || '上長'})] 内容を確認・修正して再提出してください。`;
+            await onUpdateReport(id, {
+              status: 'draft',
+              reportType: 'construction_daily',
+              feedbackComment: feedback,
+              isRemanded: true,
+              author: activeConstructionReport.author,
+              authorId: activeConstructionReport.author?.id || (activeConstructionReport as any).authorId,
+            });
+          }
+          setIsEditingConstruction(false);
+          setActiveConstructionReport(null);
+        }}
+        onBack={() => {
+          setIsEditingConstruction(false);
+          setActiveConstructionReport(null);
+        }}
+      />
+    );
+  }
+
   return (
     <div className="flex-1 bg-white rounded-xl border border-slate-200 shadow-sm overflow-hidden flex flex-col h-[calc(100vh-8rem)]">
       {/* Header Bar */}
@@ -587,14 +714,25 @@ export function DailyReportView({
           </button>
           <button
             onClick={() => setReportMode('maintenance')}
-            className={`px-3.5 py-1.5 text-xs font-bold rounded-lg transition-all flex items-center gap-1.5 cursor-pointer ${
+            className={`px-3.5 py-1.5 text-xs font-bold rounded-lg transition-all flex items-center gap-1.5 cursor-pointer whitespace-nowrap ${
               reportMode === 'maintenance'
                 ? 'bg-amber-500 text-white shadow-xs'
                 : 'text-slate-600 hover:text-slate-900'
             }`}
           >
-            <Wrench className="w-4 h-4 text-amber-100" />
-            保守日報 (平日月〜金・保守部)
+            <Wrench className={`w-4 h-4 ${reportMode === 'maintenance' ? 'text-amber-100' : 'text-amber-600'}`} />
+            保守日報 (保守部)
+          </button>
+          <button
+            onClick={() => setReportMode('construction')}
+            className={`px-3.5 py-1.5 text-xs font-bold rounded-lg transition-all flex items-center gap-1.5 cursor-pointer whitespace-nowrap ${
+              reportMode === 'construction'
+                ? 'bg-orange-600 text-white shadow-xs'
+                : 'text-slate-600 hover:text-slate-900'
+            }`}
+          >
+            <HardHat className={`w-4 h-4 ${reportMode === 'construction' ? 'text-orange-100' : 'text-orange-600'}`} />
+            工務日報 (工務部・EG進捗)
           </button>
           <button
             onClick={() => setReportMode('driving_log')}
@@ -671,6 +809,41 @@ export function DailyReportView({
               >
                 <Plus className="w-4 h-4" />
                 新規 保守日報を作成
+              </button>
+            </div>
+          </div>
+        ) : reportMode === 'construction' ? (
+          /* 工務日報 一覧ヘッダー */
+          <div className="flex flex-col md:flex-row md:items-center justify-between gap-4">
+            <div>
+              <div className="flex items-center gap-2.5">
+                <div className="w-9 h-9 rounded-xl bg-orange-600 flex items-center justify-center text-white shadow-sm shadow-orange-200">
+                  <HardHat className="w-5 h-5" />
+                </div>
+                <div>
+                  <h2 className="text-lg font-bold text-slate-900 flex items-center gap-2 flex-wrap">
+                    工務日報（EG施工進捗・現場管理連動）
+                    <span className="text-xs font-bold px-2.5 py-0.5 rounded-full bg-orange-100 text-orange-800 border border-orange-200 whitespace-nowrap">
+                      下書き保存ごとに現場反映
+                    </span>
+                  </h2>
+                  <p className="text-xs text-slate-500 mt-0.5">
+                    当日の工事スケジュールから入場現場を自動配置し、EG単位の施工工程・現場施工ステータスを個別登録して現場管理へ反映します
+                  </p>
+                </div>
+              </div>
+            </div>
+
+            <div className="flex items-center gap-2 shrink-0">
+              <button
+                onClick={() => {
+                  setActiveConstructionReport(null);
+                  setIsEditingConstruction(true);
+                }}
+                className="flex items-center gap-1.5 px-4 py-2 bg-orange-600 hover:bg-orange-700 text-white text-xs sm:text-sm font-bold rounded-lg transition-colors shadow-sm shadow-orange-200 cursor-pointer whitespace-nowrap"
+              >
+                <Plus className="w-4 h-4" />
+                新規 工務日報を作成
               </button>
             </div>
           </div>
@@ -767,7 +940,7 @@ export function DailyReportView({
                 すべて ({accessibleWeeklyReports.length})
               </button>
             </div>
-          ) : (
+          ) : reportMode === 'maintenance' ? (
             <div className="flex items-center gap-1 bg-slate-200/70 p-1 rounded-xl">
               <button
                 onClick={() => setMaintenanceFilter('my')}
@@ -801,7 +974,41 @@ export function DailyReportView({
                 すべて ({accessibleMaintenanceReports.length})
               </button>
             </div>
-          )}
+          ) : reportMode === 'construction' ? (
+            <div className="flex items-center gap-1 bg-slate-200/70 p-1 rounded-xl">
+              <button
+                onClick={() => setConstructionFilter('my')}
+                className={`px-3 py-1.5 text-xs font-bold rounded-lg transition-all cursor-pointer whitespace-nowrap ${
+                  constructionFilter === 'my'
+                    ? 'bg-white text-orange-700 shadow-xs'
+                    : 'text-slate-600 hover:text-slate-900'
+                }`}
+              >
+                自分の工務日報 ({myConstructionReportsCount})
+              </button>
+              <button
+                onClick={() => setConstructionFilter('subordinates')}
+                className={`px-3 py-1.5 text-xs font-bold rounded-lg transition-all flex items-center gap-1.5 cursor-pointer whitespace-nowrap ${
+                  constructionFilter === 'subordinates'
+                    ? 'bg-white text-orange-700 shadow-xs'
+                    : 'text-slate-600 hover:text-slate-900'
+                }`}
+              >
+                <Users className="w-3.5 h-3.5" />
+                部下の日報
+              </button>
+              <button
+                onClick={() => setConstructionFilter('all')}
+                className={`px-3 py-1.5 text-xs font-bold rounded-lg transition-all cursor-pointer whitespace-nowrap ${
+                  constructionFilter === 'all'
+                    ? 'bg-white text-orange-700 shadow-xs'
+                    : 'text-slate-600 hover:text-slate-900'
+                }`}
+              >
+                すべて ({accessibleConstructionReports.length})
+              </button>
+            </div>
+          ) : null}
 
           {/* Sub Controls (Week Selector & Search) */}
           <div className="flex items-center gap-2 flex-1 max-w-md justify-end">
@@ -1149,6 +1356,221 @@ export function DailyReportView({
                   </button>
                 </div>
               )}
+              </>
+            )
+          ) : reportMode === 'construction' ? (
+            /* ================= 工務日報リスト表示 ================= */
+            filteredConstructionReports.length === 0 ? (
+              <div className="text-center py-16 bg-white border border-orange-200/80 rounded-2xl p-8 shadow-xs">
+                <div className="w-14 h-14 rounded-full bg-orange-50 text-orange-600 flex items-center justify-center mx-auto mb-3 shadow-xs">
+                  <HardHat className="w-7 h-7" />
+                </div>
+                <h3 className="text-base font-bold text-slate-800">表示できる工務日報がありません</h3>
+                <p className="text-xs text-slate-500 mt-1 max-w-md mx-auto leading-relaxed">
+                  {constructionFilter === 'my'
+                    ? '作成した自分の工務日報がまだありません。右上のボタンから新規工務日報を作成できます。'
+                    : '該当する工務日報が見つかりませんでした。'}
+                </p>
+                <div className="flex items-center justify-center gap-3 mt-5">
+                  <button
+                    onClick={() => {
+                      setActiveConstructionReport(null);
+                      setIsEditingConstruction(true);
+                    }}
+                    className="px-5 py-2.5 bg-orange-600 text-white text-xs font-bold rounded-xl hover:bg-orange-700 transition-all shadow-sm shadow-orange-200 cursor-pointer flex items-center gap-1.5"
+                  >
+                    <Plus className="w-4 h-4" />
+                    新規 工務日報を作成する
+                  </button>
+                </div>
+              </div>
+            ) : (
+              <>
+                {filteredConstructionReports.slice(0, visibleReportCount).map((cReport) => {
+                  const cData = cReport.constructionData as ConstructionDailyReportData | undefined;
+                  const authorId = cReport.author?.id || cReport.authorId || (cReport as any).author_id;
+                  const authorName = cReport.author?.name || '作成者未設定';
+                  const isAuthor = Boolean(authorId && String(authorId) === String(currentUser.id));
+                  const blocks = cData?.siteBlocks || [];
+                  const egCount = blocks.reduce((acc, b) => acc + (b.egEntries?.length || 0), 0);
+
+                  return (
+                    <div
+                      key={cReport.id}
+                      className="bg-white border border-slate-200 hover:border-orange-300 rounded-2xl overflow-hidden shadow-xs transition-all p-5 space-y-4"
+                    >
+                      <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-100 pb-3">
+                        <div className="flex items-center gap-3">
+                          <div className="w-10 h-10 rounded-xl bg-orange-100 text-orange-700 font-bold flex items-center justify-center">
+                            <HardHat className="w-5 h-5" />
+                          </div>
+                          <div>
+                            <div className="flex items-center gap-2 flex-wrap">
+                              <span className="text-xs font-extrabold px-2 py-0.5 rounded-md bg-orange-100 text-orange-900 border border-orange-300 flex items-center gap-1 whitespace-nowrap">
+                                <HardHat className="w-3 h-3 text-orange-700" />
+                                工務日報
+                              </span>
+                              <span className="text-sm font-bold text-slate-900">
+                                {cReport.date || cData?.date || '日付未設定'}
+                              </span>
+                              <span
+                                className={`text-[10px] font-bold px-2 py-0.5 rounded-full whitespace-nowrap ${
+                                  cReport.status === 'reviewed'
+                                    ? 'bg-emerald-100 text-emerald-800 border border-emerald-200'
+                                    : cReport.status === 'submitted'
+                                    ? 'bg-orange-100 text-orange-800 border border-orange-200'
+                                    : 'bg-slate-100 text-slate-700 border border-slate-200'
+                                }`}
+                              >
+                                {cReport.status === 'reviewed'
+                                  ? '確認済'
+                                  : cReport.status === 'submitted'
+                                  ? isAuthor
+                                    ? '提出済'
+                                    : '確認待ち'
+                                  : '下書き（現場反映済）'}
+                              </span>
+                            </div>
+                            <p className="text-xs text-slate-500 mt-0.5">
+                              担当者:{' '}
+                              <button
+                                type="button"
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  triggerOpenUserModal(cReport.author || authorId || authorName);
+                                }}
+                                className="text-slate-800 hover:text-indigo-600 hover:underline font-semibold transition-colors cursor-pointer"
+                              >
+                                {authorName}
+                              </button>
+                              {cData?.workStartTime && cData?.workEndTime && (
+                                <span className="ml-2 text-slate-400">
+                                  ({cData.workStartTime}〜{cData.workEndTime})
+                                </span>
+                              )}
+                            </p>
+                          </div>
+                        </div>
+
+                        <div className="flex items-center gap-2">
+                          {cReport.status === 'submitted' && isAuthor ? (
+                            <button
+                              onClick={() => {
+                                setConfirmModal({
+                                  isOpen: true,
+                                  title: '工務日報の提出取り下げ',
+                                  message: `提出中の工務日報（${cReport.date || ''}）を下書きに戻して再編集しますか？`,
+                                  confirmText: '下書きに戻して編集',
+                                  cancelText: 'キャンセル',
+                                  type: 'warning',
+                                  onConfirm: async () => {
+                                    if (onUpdateReport) {
+                                      await onUpdateReport(cReport.id, {
+                                        status: 'draft',
+                                        reportType: 'construction_daily',
+                                        author: cReport.author,
+                                        authorId: authorId,
+                                        author_id: authorId,
+                                      });
+                                    }
+                                    setActiveConstructionReport({ ...cReport, status: 'draft' });
+                                    setIsEditingConstruction(true);
+                                  },
+                                });
+                              }}
+                              className="px-3 py-1.5 bg-amber-50 text-amber-900 border border-amber-300 hover:bg-amber-100 rounded-lg text-xs font-bold transition-all cursor-pointer flex items-center gap-1.5 whitespace-nowrap"
+                            >
+                              <Undo2 className="w-3.5 h-3.5 text-amber-600" />
+                              取り下げ・編集
+                            </button>
+                          ) : (
+                            <button
+                              onClick={() => {
+                                setActiveConstructionReport(cReport);
+                                setIsEditingConstruction(true);
+                              }}
+                              className="px-3.5 py-1.5 bg-slate-100 text-slate-700 border border-slate-300 hover:bg-slate-200 rounded-lg text-xs font-bold transition-all cursor-pointer flex items-center gap-1.5 whitespace-nowrap"
+                            >
+                              {isAuthor && cReport.status === 'draft' ? (
+                                <>
+                                  <Edit3 className="w-3.5 h-3.5" />
+                                  開く・編集
+                                </>
+                              ) : (
+                                <>
+                                  <Eye className="w-3.5 h-3.5" />
+                                  詳細・確認
+                                </>
+                              )}
+                            </button>
+                          )}
+
+                          {onDeleteReport && (isAuthor || currentUser.role === 'admin') && (
+                            <button
+                              onClick={() => {
+                                setConfirmModal({
+                                  isOpen: true,
+                                  title: '工務日報の削除',
+                                  message: `この工務日報（${cReport.date || ''}）を削除しますか？\n現場管理へ反映されているこの日報分のEG進捗も再集計されます。`,
+                                  confirmText: '削除する',
+                                  cancelText: 'キャンセル',
+                                  type: 'danger',
+                                  onConfirm: async () => {
+                                    await onDeleteReport(cReport.id);
+                                    await deleteConstructionReportProgress(cReport.id);
+                                  },
+                                });
+                              }}
+                              className="p-1.5 text-slate-400 hover:text-rose-600 hover:bg-rose-50 rounded-lg transition-colors cursor-pointer"
+                              title="削除"
+                            >
+                              <Trash2 className="w-4 h-4" />
+                            </button>
+                          )}
+                        </div>
+                      </div>
+
+                      {/* サマリー指標 */}
+                      <div className="grid grid-cols-2 sm:grid-cols-3 gap-3 bg-orange-50/50 p-3 rounded-xl border border-orange-100 text-xs">
+                        <div>
+                          <span className="text-slate-500 text-[11px] block">入場現場数:</span>
+                          <strong className="text-orange-900 text-sm font-extrabold">
+                            {blocks.length} 現場
+                          </strong>
+                        </div>
+                        <div>
+                          <span className="text-slate-500 text-[11px] block">記録EG台数:</span>
+                          <strong className="text-slate-800 text-sm font-bold">
+                            {egCount} 台
+                          </strong>
+                        </div>
+                        <div className="col-span-2 sm:col-span-1">
+                          <span className="text-slate-500 text-[11px] block">主な現場:</span>
+                          <strong className="text-slate-800 text-xs font-bold line-clamp-1">
+                            {blocks.map((b) => b.siteName).join('、') || '記録なし'}
+                          </strong>
+                        </div>
+                      </div>
+
+                      {cReport.tasks && (
+                        <div className="text-xs text-slate-600 whitespace-pre-wrap bg-slate-50 p-3 rounded-lg border border-slate-200/80">
+                          {cReport.tasks}
+                        </div>
+                      )}
+                    </div>
+                  );
+                })}
+                {filteredConstructionReports.length > visibleReportCount && (
+                  <div className="pt-2 pb-4 text-center">
+                    <button
+                      type="button"
+                      onClick={() => setVisibleReportCount((prev) => prev + 20)}
+                      className="px-6 py-2.5 bg-white hover:bg-orange-50 text-orange-800 border border-orange-300 rounded-xl text-xs font-bold shadow-xs transition-all cursor-pointer"
+                    >
+                      さらに表示する（残り {filteredConstructionReports.length - visibleReportCount} 件）
+                    </button>
+                  </div>
+                )}
               </>
             )
           ) : (

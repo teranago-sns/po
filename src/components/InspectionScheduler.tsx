@@ -84,6 +84,9 @@ import {
   resolveCalendarTimesForItem,
   formatInspectionTimeLabel,
   parseInspectionExcel,
+  ExcelParseDiagnostics,
+  isDummyJobNo,
+  buildJobNoReplacementPlan,
   generateSampleInspectionExcel,
   generateDemoInspectionItems,
   saveSiteMasterEntry,
@@ -405,15 +408,104 @@ export function InspectionScheduler({
   const [copySourceItems, setCopySourceItems] = useState<InspectionItem[]>([]);
   const [copySuccessToast, setCopySuccessToast] = useState<string | null>(null);
 
-  // Excel取り込み時の確認・不一致・上書き/追加確認モーダル用状態
+  // Excel取り込み時の確認・不一致・上書き/追加/作業No差し替え確認モーダル用状態
   const [pendingExcelImport, setPendingExcelImport] = useState<{
     fileYearMonth: string;
     items: InspectionItem[];
     fileName: string;
     isMismatch: boolean;
+    diagnostics?: ExcelParseDiagnostics;
   } | null>(null);
   const [excelImportTargetMonthChoice, setExcelImportTargetMonthChoice] = useState<'excel_month' | 'current_selected'>('excel_month');
-  const [excelImportStrategyChoice, setExcelImportStrategyChoice] = useState<'replace' | 'append'>('replace');
+  const [excelImportStrategyChoice, setExcelImportStrategyChoice] = useState<'replace' | 'append' | 'replace_job_no'>('replace');
+  const [targetMonthExistingItems, setTargetMonthExistingItems] = useState<InspectionItem[]>([]);
+  const [isLoadingTargetExisting, setIsLoadingTargetExisting] = useState<boolean>(false);
+
+  // モーダル表示中・取り込み先年月変更時に、対象年月の既存データを読み込んで「作業No差し替え」プレビューを算出
+  useEffect(() => {
+    if (!pendingExcelImport) {
+      setTargetMonthExistingItems([]);
+      setIsLoadingTargetExisting(false);
+      return;
+    }
+
+    const chosenYm = excelImportTargetMonthChoice === 'excel_month'
+      ? pendingExcelImport.fileYearMonth
+      : targetYearMonth;
+
+    let cancelled = false;
+
+    const applyExistingAndAutoSelect = (existingList: InspectionItem[]) => {
+      if (cancelled) return;
+      setTargetMonthExistingItems(existingList);
+
+      const hasDummyExisting = existingList.some((it) => isDummyJobNo(it.jobNo));
+      const hasValidExcelJobNo = pendingExcelImport.items.some((it) => Boolean(it.jobNo && !isDummyJobNo(it.jobNo)));
+      if (existingList.length > 0 && hasDummyExisting && hasValidExcelJobNo) {
+        setExcelImportStrategyChoice('replace_job_no');
+      } else if (existingList.length === 0) {
+        setExcelImportStrategyChoice((prev) => (prev === 'replace_job_no' ? 'replace' : prev));
+      }
+    };
+
+    if (chosenYm === targetYearMonth) {
+      setIsLoadingTargetExisting(false);
+      applyExistingAndAutoSelect(items);
+      return;
+    }
+
+    const loadTargetMonthDraft = async () => {
+      setIsLoadingTargetExisting(true);
+      const draftKey = getDraftKey(chosenYm, selectedOfficeFilter);
+      let loaded: InspectionItem[] = [];
+      try {
+        const res = await fetch(`${API_BASE_URL}/inspection/drafts?targetYearMonth=${encodeURIComponent(draftKey)}`, {
+          headers: { Accept: 'application/json' },
+        });
+        if (res.ok) {
+          const data = await res.json();
+          if (Array.isArray(data.items) && data.items.length > 0) {
+            loaded = data.items;
+          }
+        }
+      } catch (_) {}
+
+      if (loaded.length === 0) {
+        try {
+          const localByKey = localStorage.getItem(`inspection_draft_${draftKey}`);
+          if (localByKey) {
+            const parsed = JSON.parse(localByKey);
+            if (Array.isArray(parsed) && parsed.length > 0) loaded = parsed;
+          }
+        } catch (_) {}
+      }
+
+      if (loaded.length === 0 && draftKey !== chosenYm) {
+        try {
+          const localOld = localStorage.getItem(`inspection_draft_${chosenYm}`);
+          if (localOld) {
+            const parsed = JSON.parse(localOld);
+            if (Array.isArray(parsed) && parsed.length > 0) loaded = parsed;
+          }
+        } catch (_) {}
+      }
+
+      if (!cancelled) {
+        setIsLoadingTargetExisting(false);
+        applyExistingAndAutoSelect(loaded);
+      }
+    };
+
+    loadTargetMonthDraft();
+    return () => {
+      cancelled = true;
+    };
+  }, [pendingExcelImport, excelImportTargetMonthChoice, targetYearMonth, selectedOfficeFilter, items, getDraftKey]);
+
+  const jobNoReplacementPlan = useMemo(() => {
+    if (!pendingExcelImport || targetMonthExistingItems.length === 0) return null;
+    return buildJobNoReplacementPlan(targetMonthExistingItems, pendingExcelImport.items);
+  }, [pendingExcelImport, targetMonthExistingItems]);
 
   const fileInputRef = useRef<HTMLInputElement>(null);
 
@@ -1450,12 +1542,13 @@ export function InspectionScheduler({
       const fileYm = result.targetYearMonth || targetYearMonth;
       const isMismatch = Boolean(result.targetYearMonth && result.targetYearMonth !== targetYearMonth);
 
-      // モーダルを開いて、年月不一致の確認や既存データとの上書き・追加を選択させる
+      // モーダルを開いて、年月不一致の確認や既存データとの上書き・追加・作業No差し替えを選択させる
       setPendingExcelImport({
         fileYearMonth: fileYm,
         items: result.items,
         fileName: file.name,
         isMismatch,
+        diagnostics: result.diagnostics,
       });
       setExcelImportTargetMonthChoice(isMismatch ? 'excel_month' : 'current_selected');
       setExcelImportStrategyChoice('replace');
@@ -1476,6 +1569,96 @@ export function InspectionScheduler({
       : (userOffice || '本社');
     const resolvedTargetOffice = resolveOffice(targetOffice, offices);
 
+    const draftKey = getDraftKey(chosenYm, selectedOfficeFilter);
+
+    // ------------------------------------------
+    // モードA: 既存配置を保持したまま作業Noだけを照合差し替え
+    // ------------------------------------------
+    if (excelImportStrategyChoice === 'replace_job_no') {
+      const existingBase = targetMonthExistingItems.length > 0
+        ? targetMonthExistingItems
+        : (chosenYm === targetYearMonth ? items : []);
+
+      if (existingBase.length === 0) {
+        alert('差し替え対象となる既存データが見つかりません。');
+        return;
+      }
+
+      const plan = buildJobNoReplacementPlan(existingBase, pendingExcelImport.items);
+      if (plan.replacedCount === 0 && plan.unchangedMatchedCount === 0) {
+        alert('既存データと照合できる行が見つかりませんでした。ファイルや選択中の拠点・年月をご確認ください。');
+        return;
+      }
+
+      isImportingRef.current = true;
+      if (chosenYm !== targetYearMonth) {
+        setTargetYearMonth(chosenYm);
+      }
+      setItems(plan.updatedItems);
+      setCurrentStep('assign_date');
+      setPendingExcelImport(null);
+
+      // 既にカレンダーへ確定登録済みの予定があれば、メモ内の【作業No】も新しい番号へ同期更新
+      let syncedCalendarCount = 0;
+      if (plan.calendarEventUpdates.length > 0 && events && events.length > 0) {
+        for (const upd of plan.calendarEventUpdates) {
+          const matchedEvent = events.find((ev) =>
+            (upd.eventId && ev.id === upd.eventId) ||
+            (upd.oldJobNo && ev.memo && ev.memo.includes(`【作業No】${upd.oldJobNo}`) && ev.title === upd.siteName) ||
+            (upd.oldJobNo && ev.memo && ev.memo.includes(`【作業No】${upd.oldJobNo}`))
+          );
+          if (!matchedEvent) continue;
+
+          const prevMemo = matchedEvent.memo || '';
+          const nextMemo = prevMemo.includes(`【作業No】${upd.oldJobNo}`)
+            ? prevMemo.replace(`【作業No】${upd.oldJobNo}`, `【作業No】${upd.newJobNo}`)
+            : `【作業No】${upd.newJobNo}\n${prevMemo}`;
+
+          if (nextMemo !== prevMemo) {
+            const updatedEvent: CalendarEvent = {
+              ...matchedEvent,
+              memo: nextMemo,
+              updatedAt: new Date().toISOString(),
+            };
+            syncedCalendarCount += 1;
+            if (onUpdateEvent) {
+              onUpdateEvent(updatedEvent);
+            }
+            fetch(`${API_BASE_URL}/events/${matchedEvent.id}`, {
+              method: 'PUT',
+              headers: {
+                'Content-Type': 'application/json',
+                Accept: 'application/json',
+              },
+              body: JSON.stringify({
+                ...updatedEvent,
+                memo: nextMemo,
+                updatedAt: updatedEvent.updatedAt,
+              }),
+            }).catch((err) => {
+              console.warn('[InspectionScheduler] Failed to sync replaced jobNo to calendar event:', err);
+            });
+          }
+        }
+      }
+
+      setCopySuccessToast(
+        `「${pendingExcelImport.fileName}」から ${plan.replacedCount} 件の作業Noを差し替えました（配置・担当者・備考は保持${
+          syncedCalendarCount > 0 ? `／確定済カレンダー ${syncedCalendarCount} 件も同期更新` : ''
+        }）`
+      );
+      setTimeout(() => setCopySuccessToast(null), 5000);
+
+      await saveDraftDirect(draftKey, plan.updatedItems, 'assign_date');
+      setTimeout(() => {
+        isImportingRef.current = false;
+      }, 1200);
+      return;
+    }
+
+    // ------------------------------------------
+    // モードB: 通常の上書き（全置換）または末尾追加
+    // ------------------------------------------
     const importedItems = pendingExcelImport.items.map(item => {
       const resolvedItemOffice = resolveOffice(item.officeId || item.office || item.department || targetOffice, offices) || resolvedTargetOffice;
       return {
@@ -1493,14 +1676,16 @@ export function InspectionScheduler({
       nextItems = [...items, ...importedItems];
     } else if (chosenYm !== targetYearMonth) {
       // 別年月へ取り込む場合、その年月の既存データを一旦チェック
-      let existingTargetMonthItems: InspectionItem[] = [];
-      try {
-        const local = localStorage.getItem(`inspection_draft_${chosenYm}`);
-        if (local) {
-          const parsed = JSON.parse(local);
-          if (Array.isArray(parsed)) existingTargetMonthItems = parsed;
-        }
-      } catch (_) {}
+      let existingTargetMonthItems: InspectionItem[] = targetMonthExistingItems;
+      if (existingTargetMonthItems.length === 0) {
+        try {
+          const local = localStorage.getItem(`inspection_draft_${draftKey}`) || localStorage.getItem(`inspection_draft_${chosenYm}`);
+          if (local) {
+            const parsed = JSON.parse(local);
+            if (Array.isArray(parsed)) existingTargetMonthItems = parsed;
+          }
+        } catch (_) {}
+      }
 
       if (excelImportStrategyChoice === 'append' && existingTargetMonthItems.length > 0) {
         nextItems = [...existingTargetMonthItems, ...importedItems];
@@ -1523,7 +1708,6 @@ export function InspectionScheduler({
     setTimeout(() => setCopySuccessToast(null), 4000);
 
     // 即座にサーバー（SQL/ファイル）に直接永続保存
-    const draftKey = getDraftKey(chosenYm, selectedOfficeFilter);
     await saveDraftDirect(draftKey, nextItems, 'assign_date');
     setTimeout(() => {
       isImportingRef.current = false;
@@ -6311,18 +6495,20 @@ export function InspectionScheduler({
       )}
 
       {/* ==========================================
-          Excel取込時の確認・不一致・上書き選択モーダル
+          Excel取込時の確認・不一致・上書き/作業No差し替え選択モーダル
           ========================================== */}
       {pendingExcelImport && (
         <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-900/60 backdrop-blur-xs animate-in fade-in">
-          <div className="bg-white rounded-3xl max-w-lg w-full p-6 shadow-2xl space-y-5 border border-slate-200">
+          <div className="bg-white rounded-3xl max-w-2xl w-full p-6 shadow-2xl border border-slate-200 max-h-[90vh] flex flex-col">
             {/* ヘッダー */}
-            <div className="flex items-start justify-between gap-3 border-b border-slate-100 pb-3.5">
+            <div className="flex items-start justify-between gap-3 border-b border-slate-100 pb-3.5 shrink-0">
               <div className="flex items-center gap-3">
                 <div className={`w-10 h-10 rounded-2xl flex items-center justify-center font-bold shrink-0 ${
-                  pendingExcelImport.isMismatch ? 'bg-amber-100 text-amber-800' : 'bg-indigo-100 text-indigo-700'
+                  pendingExcelImport.isMismatch || (pendingExcelImport.diagnostics?.fallbackJobNoCount || 0) > 0
+                    ? 'bg-amber-100 text-amber-800'
+                    : 'bg-indigo-100 text-indigo-700'
                 }`}>
-                  {pendingExcelImport.isMismatch ? (
+                  {pendingExcelImport.isMismatch || (pendingExcelImport.diagnostics?.fallbackJobNoCount || 0) > 0 ? (
                     <AlertTriangle className="w-5 h-5 text-amber-600" />
                   ) : (
                     <FileSpreadsheet className="w-5 h-5 text-indigo-600" />
@@ -6346,115 +6532,288 @@ export function InspectionScheduler({
               </button>
             </div>
 
-            {/* 不一致アラートバナー */}
-            {pendingExcelImport.isMismatch && (
-              <div className="bg-amber-50 border border-amber-300 rounded-2xl p-3.5 flex items-start gap-3 text-xs text-amber-900">
-                <AlertCircle className="w-4 h-4 text-amber-600 shrink-0 mt-0.5" />
-                <div className="space-y-1">
-                  <div className="font-bold">
-                    選択中の年月とエクセルの年月が一致していません
+            {/* スクロール可能な本文 */}
+            <div className="overflow-y-auto py-4 space-y-4 pr-1">
+              {/* 読み取り診断・作業Noプレビュー */}
+              {pendingExcelImport.diagnostics && (
+                <div
+                  className={`rounded-2xl p-3.5 border text-xs ${
+                    pendingExcelImport.diagnostics.jobNoColIndex === -1 || pendingExcelImport.diagnostics.fallbackJobNoCount > 0
+                      ? 'bg-rose-50 border-rose-300 text-rose-900'
+                      : 'bg-slate-50 border-slate-200 text-slate-700'
+                  }`}
+                >
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="font-bold flex items-center gap-1.5">
+                      {pendingExcelImport.diagnostics.jobNoColIndex === -1 || pendingExcelImport.diagnostics.fallbackJobNoCount > 0 ? (
+                        <>
+                          <AlertTriangle className="w-4 h-4 text-rose-600 shrink-0" />
+                          <span>
+                            作業Noの仮採番（W-xxxx）が {pendingExcelImport.diagnostics.fallbackJobNoCount} 件発生しています
+                          </span>
+                        </>
+                      ) : (
+                        <>
+                          <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
+                          <span>
+                            作業Noを正常に読み取りました（{pendingExcelImport.diagnostics.headerRowNumber}行目・列「{pendingExcelImport.diagnostics.jobNoHeaderLabel}」）
+                          </span>
+                        </>
+                      )}
+                    </div>
                   </div>
-                  <div className="text-[11px] leading-relaxed text-amber-800">
-                    現在画面で選択中: <span className="font-bold bg-amber-200/70 px-1 py-0.5 rounded">{targetYearMonth}</span>
-                    <br />
-                    エクセル内記載の年月: <span className="font-bold bg-amber-200/70 px-1 py-0.5 rounded">{pendingExcelImport.fileYearMonth}</span>
+
+                  {pendingExcelImport.diagnostics.sampleJobNos.length > 0 && (
+                    <div className="mt-2 flex flex-wrap items-center gap-1.5">
+                      <span className="text-[11px] font-semibold opacity-75">先頭読取サンプル:</span>
+                      {pendingExcelImport.diagnostics.sampleJobNos.map((no, idx) => (
+                        <span
+                          key={`${no}-${idx}`}
+                          className={`px-2 py-0.5 rounded-md font-mono text-[11px] font-bold border ${
+                            isDummyJobNo(no)
+                              ? 'bg-rose-100 text-rose-800 border-rose-300'
+                              : 'bg-white text-slate-800 border-slate-200'
+                          }`}
+                        >
+                          {no}
+                        </span>
+                      ))}
+                    </div>
+                  )}
+
+                  {(pendingExcelImport.diagnostics.jobNoColIndex === -1 || pendingExcelImport.diagnostics.fallbackJobNoCount > 0) && (
+                    <div className="mt-2 text-[11px] leading-relaxed text-rose-800">
+                      {pendingExcelImport.diagnostics.jobNoColIndex === -1
+                        ? `ヘッダー行（${pendingExcelImport.diagnostics.headerRowNumber}行目）から「作業No」列を検出できませんでした。`
+                        : '作業No列が空欄または未キャッシュ数式になっている行があります。'}
+                      {pendingExcelImport.diagnostics.detectedHeaders.length > 0 && (
+                        <div className="mt-1 text-[10px] text-rose-700 break-all">
+                          検出ヘッダー: {pendingExcelImport.diagnostics.detectedHeaders.join(' / ')}
+                        </div>
+                      )}
+                    </div>
+                  )}
+                </div>
+              )}
+
+              {/* 不一致アラートバナー */}
+              {pendingExcelImport.isMismatch && (
+                <div className="bg-amber-50 border border-amber-300 rounded-2xl p-3.5 flex items-start gap-3 text-xs text-amber-900">
+                  <AlertCircle className="w-4 h-4 text-amber-600 shrink-0 mt-0.5" />
+                  <div className="space-y-1">
+                    <div className="font-bold">
+                      選択中の年月とエクセルの年月が一致していません
+                    </div>
+                    <div className="text-[11px] leading-relaxed text-amber-800">
+                      現在画面で選択中: <span className="font-bold bg-amber-200/70 px-1 py-0.5 rounded">{targetYearMonth}</span>
+                      {' / '}
+                      エクセル内記載の年月: <span className="font-bold bg-amber-200/70 px-1 py-0.5 rounded">{pendingExcelImport.fileYearMonth}</span>
+                    </div>
                   </div>
                 </div>
-              </div>
-            )}
+              )}
 
-            {/* 1. 取り込み先年月の選択（不一致時） */}
-            {pendingExcelImport.isMismatch && (
-              <div className="space-y-2">
-                <label className="text-xs font-bold text-slate-700 block">
-                  ① どちらの年月に取り込みますか？
-                </label>
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+              {/* 1. 取り込み先年月の選択（不一致時） */}
+              {pendingExcelImport.isMismatch && (
+                <div className="space-y-2">
+                  <label className="text-xs font-bold text-slate-700 block">
+                    ① どちらの年月に取り込みますか？
+                  </label>
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                    <button
+                      type="button"
+                      onClick={() => setExcelImportTargetMonthChoice('excel_month')}
+                      className={`p-3 rounded-2xl border text-left transition-all cursor-pointer ${
+                        excelImportTargetMonthChoice === 'excel_month'
+                          ? 'bg-indigo-50 border-indigo-400 ring-2 ring-indigo-400/30'
+                          : 'bg-white border-slate-200 hover:bg-slate-50'
+                      }`}
+                    >
+                      <div className="font-bold text-xs text-slate-900 flex items-center justify-between">
+                        <span>エクセルの年月 ({pendingExcelImport.fileYearMonth})</span>
+                        {excelImportTargetMonthChoice === 'excel_month' && <Check className="w-3.5 h-3.5 text-indigo-600" />}
+                      </div>
+                      <p className="text-[11px] text-slate-500 mt-1">
+                        {pendingExcelImport.fileYearMonth} へ切り替えて取り込みます（推奨）
+                      </p>
+                    </button>
+
+                    <button
+                      type="button"
+                      onClick={() => setExcelImportTargetMonthChoice('current_selected')}
+                      className={`p-3 rounded-2xl border text-left transition-all cursor-pointer ${
+                        excelImportTargetMonthChoice === 'current_selected'
+                          ? 'bg-indigo-50 border-indigo-400 ring-2 ring-indigo-400/30'
+                          : 'bg-white border-slate-200 hover:bg-slate-50'
+                      }`}
+                    >
+                      <div className="font-bold text-xs text-slate-900 flex items-center justify-between">
+                        <span>現在選択中 ({targetYearMonth})</span>
+                        {excelImportTargetMonthChoice === 'current_selected' && <Check className="w-3.5 h-3.5 text-indigo-600" />}
+                      </div>
+                      <p className="text-[11px] text-slate-500 mt-1">
+                        エクセルの月に関わらず、{targetYearMonth} のデータとして取り込みます
+                      </p>
+                    </button>
+                  </div>
+                </div>
+              )}
+
+              {/* 2. 既存データとの統合方法（作業No差し替え / 全置換 / 追加） */}
+              <div className="space-y-2.5">
+                <div className="flex items-center justify-between">
+                  <label className="text-xs font-bold text-slate-700 block">
+                    {pendingExcelImport.isMismatch ? '②' : '①'} 既存の点検データとの統合方法
+                  </label>
+                  {isLoadingTargetExisting && (
+                    <span className="text-[11px] text-slate-500 flex items-center gap-1">
+                      <Loader2 className="w-3 h-3 animate-spin" />
+                      対象月の既存データを確認中...
+                    </span>
+                  )}
+                </div>
+
+                {/* 作業No差し替えモード（対象月に既存データがある場合） */}
+                {targetMonthExistingItems.length > 0 && (
                   <button
                     type="button"
-                    onClick={() => setExcelImportTargetMonthChoice('excel_month')}
+                    onClick={() => setExcelImportStrategyChoice('replace_job_no')}
+                    className={`w-full p-3.5 rounded-2xl border text-left transition-all cursor-pointer ${
+                      excelImportStrategyChoice === 'replace_job_no'
+                        ? 'bg-emerald-50 border-emerald-500 ring-2 ring-emerald-400/30'
+                        : 'bg-white border-slate-200 hover:bg-slate-50'
+                    }`}
+                  >
+                    <div className="flex items-center justify-between gap-2">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <RefreshCw className="w-4 h-4 text-emerald-600 shrink-0" />
+                        <span className="font-bold text-xs text-slate-900">
+                          既存配置を保持して作業Noを差し替え（照合更新）
+                        </span>
+                        {targetMonthExistingItems.some((it) => isDummyJobNo(it.jobNo)) && (
+                          <span className="px-2 py-0.5 rounded-md bg-emerald-600 text-white text-[10px] font-bold whitespace-nowrap">
+                            推奨・仮採番(W-xxxx)検出
+                          </span>
+                        )}
+                      </div>
+                      {excelImportStrategyChoice === 'replace_job_no' && <Check className="w-4 h-4 text-emerald-600 shrink-0" />}
+                    </div>
+                    <p className="text-[11px] text-slate-600 mt-1.5 leading-snug">
+                      仮配置の日時・担当者・貼紙/FAX/備考・確定状態はすべてそのまま残し、現場コード・契約No・作業区分・台数・現場名で照合して「作業No」だけを正しい番号へ一括差し替えします（確定済カレンダーのメモ内【作業No】も自動同期）。
+                    </p>
+                  </button>
+                )}
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                  <button
+                    type="button"
+                    onClick={() => setExcelImportStrategyChoice('replace')}
                     className={`p-3 rounded-2xl border text-left transition-all cursor-pointer ${
-                      excelImportTargetMonthChoice === 'excel_month'
+                      excelImportStrategyChoice === 'replace'
                         ? 'bg-indigo-50 border-indigo-400 ring-2 ring-indigo-400/30'
                         : 'bg-white border-slate-200 hover:bg-slate-50'
                     }`}
                   >
                     <div className="font-bold text-xs text-slate-900 flex items-center justify-between">
-                      <span>エクセルの年月 ({pendingExcelImport.fileYearMonth})</span>
-                      {excelImportTargetMonthChoice === 'excel_month' && <Check className="w-3.5 h-3.5 text-indigo-600" />}
+                      <span>既存データを上書き（全置換）</span>
+                      {excelImportStrategyChoice === 'replace' && <Check className="w-3.5 h-3.5 text-indigo-600" />}
                     </div>
-                    <p className="text-[11px] text-slate-500 mt-1">
-                      {pendingExcelImport.fileYearMonth} へ切り替えて取り込みます（推奨）
+                    <p className="text-[11px] text-slate-500 mt-1 leading-snug">
+                      既存の下書きをクリアし、エクセルの{pendingExcelImport.items.length}件で新規開始します。
                     </p>
                   </button>
 
                   <button
                     type="button"
-                    onClick={() => setExcelImportTargetMonthChoice('current_selected')}
+                    onClick={() => setExcelImportStrategyChoice('append')}
                     className={`p-3 rounded-2xl border text-left transition-all cursor-pointer ${
-                      excelImportTargetMonthChoice === 'current_selected'
+                      excelImportStrategyChoice === 'append'
                         ? 'bg-indigo-50 border-indigo-400 ring-2 ring-indigo-400/30'
                         : 'bg-white border-slate-200 hover:bg-slate-50'
                     }`}
                   >
                     <div className="font-bold text-xs text-slate-900 flex items-center justify-between">
-                      <span>現在選択中 ({targetYearMonth})</span>
-                      {excelImportTargetMonthChoice === 'current_selected' && <Check className="w-3.5 h-3.5 text-indigo-600" />}
+                      <span>現在のデータに追加（マージ）</span>
+                      {excelImportStrategyChoice === 'append' && <Check className="w-3.5 h-3.5 text-indigo-600" />}
                     </div>
-                    <p className="text-[11px] text-slate-500 mt-1">
-                      エクセルの月に関わらず、{targetYearMonth} のデータとして取り込みます
+                    <p className="text-[11px] text-slate-500 mt-1 leading-snug">
+                      既存の作業中データをそのまま残し、末尾にエクセルの{pendingExcelImport.items.length}件を追加します。
                     </p>
                   </button>
                 </div>
               </div>
-            )}
 
-            {/* 2. 既存データとの統合方法（上書き or 追加） */}
-            <div className="space-y-2">
-              <label className="text-xs font-bold text-slate-700 block">
-                {pendingExcelImport.isMismatch ? '②' : '①'} 既存の点検データとの統合方法
-              </label>
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
-                <button
-                  type="button"
-                  onClick={() => setExcelImportStrategyChoice('replace')}
-                  className={`p-3 rounded-2xl border text-left transition-all cursor-pointer ${
-                    excelImportStrategyChoice === 'replace'
-                      ? 'bg-indigo-50 border-indigo-400 ring-2 ring-indigo-400/30'
-                      : 'bg-white border-slate-200 hover:bg-slate-50'
-                  }`}
-                >
-                  <div className="font-bold text-xs text-slate-900 flex items-center justify-between">
-                    <span>既存データを上書き（全置換）</span>
-                    {excelImportStrategyChoice === 'replace' && <Check className="w-3.5 h-3.5 text-indigo-600" />}
+              {/* 作業No差し替えプレビューパネル */}
+              {excelImportStrategyChoice === 'replace_job_no' && jobNoReplacementPlan && (
+                <div className="bg-emerald-50/70 border border-emerald-200 rounded-2xl p-3.5 space-y-3">
+                  <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 text-center">
+                    <div className="bg-white rounded-xl p-2 border border-emerald-200">
+                      <div className="text-[10px] font-bold text-slate-500">差し替え対象</div>
+                      <div className="text-base font-extrabold text-emerald-700">{jobNoReplacementPlan.replacedCount}件</div>
+                    </div>
+                    <div className="bg-white rounded-xl p-2 border border-slate-200">
+                      <div className="text-[10px] font-bold text-slate-500">変更なし(一致済)</div>
+                      <div className="text-base font-extrabold text-slate-700">{jobNoReplacementPlan.unchangedMatchedCount}件</div>
+                    </div>
+                    <div className="bg-white rounded-xl p-2 border border-slate-200">
+                      <div className="text-[10px] font-bold text-slate-500">未一致(既存保持)</div>
+                      <div className={`text-base font-extrabold ${jobNoReplacementPlan.unmatchedExisting.length > 0 ? 'text-amber-600' : 'text-slate-500'}`}>
+                        {jobNoReplacementPlan.unmatchedExisting.length}件
+                      </div>
+                    </div>
+                    <div className="bg-white rounded-xl p-2 border border-slate-200">
+                      <div className="text-[10px] font-bold text-slate-500">確定カレンダー同期</div>
+                      <div className="text-base font-extrabold text-indigo-700">{jobNoReplacementPlan.calendarEventUpdates.length}件</div>
+                    </div>
                   </div>
-                  <p className="text-[11px] text-slate-500 mt-1 leading-snug">
-                    既存の下書きをクリアし、エクセルの{pendingExcelImport.items.length}件で新規開始します。
-                  </p>
-                </button>
 
-                <button
-                  type="button"
-                  onClick={() => setExcelImportStrategyChoice('append')}
-                  className={`p-3 rounded-2xl border text-left transition-all cursor-pointer ${
-                    excelImportStrategyChoice === 'append'
-                      ? 'bg-indigo-50 border-indigo-400 ring-2 ring-indigo-400/30'
-                      : 'bg-white border-slate-200 hover:bg-slate-50'
-                  }`}
-                >
-                  <div className="font-bold text-xs text-slate-900 flex items-center justify-between">
-                    <span>現在のデータに追加（マージ）</span>
-                    {excelImportStrategyChoice === 'append' && <Check className="w-3.5 h-3.5 text-indigo-600" />}
-                  </div>
-                  <p className="text-[11px] text-slate-500 mt-1 leading-snug">
-                    既存の作業中データをそのまま残し、末尾にエクセルの{pendingExcelImport.items.length}件を追加します。
-                  </p>
-                </button>
-              </div>
+                  {jobNoReplacementPlan.replacedCount > 0 ? (
+                    <div className="bg-white rounded-xl border border-emerald-200 overflow-hidden">
+                      <div className="px-3 py-1.5 bg-emerald-100/70 text-[11px] font-bold text-emerald-900 flex items-center justify-between">
+                        <span>差し替えプレビュー（先頭8件）</span>
+                        <span className="font-normal text-emerald-800">日時・担当者・備考は変更されません</span>
+                      </div>
+                      <div className="max-h-44 overflow-y-auto divide-y divide-slate-100 text-[11px]">
+                        {jobNoReplacementPlan.matches
+                          .filter((m) => m.changed)
+                          .slice(0, 8)
+                          .map((m) => (
+                            <div key={m.existingItemId} className="px-3 py-1.5 flex items-center justify-between gap-2">
+                              <div className="min-w-0 flex-1">
+                                <div className="font-bold text-slate-800 truncate">{m.siteName}</div>
+                                <div className="text-[10px] text-slate-500">
+                                  {m.assignedDate ? `${m.assignedDate} ` : '未配置 '}
+                                  {m.status === 'registered' ? '(確定済)' : m.status === 'placed' ? '(仮配置中)' : '(未配置)'}
+                                  {m.quantity ? ` / ${m.quantity}台` : ''}
+                                </div>
+                              </div>
+                              <div className="flex items-center gap-1.5 shrink-0 font-mono">
+                                <span className="px-1.5 py-0.5 rounded bg-rose-50 text-rose-700 border border-rose-200 line-through">
+                                  {m.oldJobNo}
+                                </span>
+                                <ArrowRight className="w-3 h-3 text-slate-400" />
+                                <span className="px-1.5 py-0.5 rounded bg-emerald-100 text-emerald-800 border border-emerald-300 font-bold">
+                                  {m.newJobNo}
+                                </span>
+                              </div>
+                            </div>
+                          ))}
+                      </div>
+                    </div>
+                  ) : (
+                    <div className="text-xs text-amber-800 bg-amber-50 border border-amber-200 rounded-xl p-2.5 flex items-start gap-2">
+                      <Info className="w-4 h-4 text-amber-600 shrink-0 mt-0.5" />
+                      <span>
+                        差し替えが必要な行はありません（すべて一致済みか、Excel側で有効な作業Noを読み取れていません）。
+                      </span>
+                    </div>
+                  )}
+                </div>
+              )}
             </div>
 
             {/* ボタン */}
-            <div className="flex items-center justify-end gap-2.5 pt-2 border-t border-slate-100">
+            <div className="flex items-center justify-end gap-2.5 pt-3 border-t border-slate-100 shrink-0">
               <button
                 type="button"
                 onClick={() => setPendingExcelImport(null)}
@@ -6465,11 +6824,21 @@ export function InspectionScheduler({
               <button
                 type="button"
                 onClick={handleConfirmExcelImport}
-                className="px-5 py-2 text-xs font-bold bg-indigo-600 hover:bg-indigo-700 text-white rounded-xl transition-all cursor-pointer shadow-md shadow-indigo-200 flex items-center gap-2"
+                disabled={
+                  excelImportStrategyChoice === 'replace_job_no' &&
+                  (!jobNoReplacementPlan || jobNoReplacementPlan.replacedCount === 0)
+                }
+                className={`px-5 py-2 text-xs font-bold text-white rounded-xl transition-all cursor-pointer shadow-md flex items-center gap-2 disabled:opacity-45 disabled:cursor-not-allowed ${
+                  excelImportStrategyChoice === 'replace_job_no'
+                    ? 'bg-emerald-600 hover:bg-emerald-700 shadow-emerald-200'
+                    : 'bg-indigo-600 hover:bg-indigo-700 shadow-indigo-200'
+                }`}
               >
                 <Check className="w-4 h-4" />
                 <span>
-                  {excelImportTargetMonthChoice === 'excel_month'
+                  {excelImportStrategyChoice === 'replace_job_no'
+                    ? `${excelImportTargetMonthChoice === 'excel_month' ? pendingExcelImport.fileYearMonth : targetYearMonth} の作業Noを差し替え実行（${jobNoReplacementPlan?.replacedCount || 0}件）`
+                    : excelImportTargetMonthChoice === 'excel_month'
                     ? `${pendingExcelImport.fileYearMonth} へ取り込み実行`
                     : `${targetYearMonth} へ取り込み実行`}
                 </span>

@@ -2,7 +2,7 @@ import React, { useState, useEffect, useMemo, useCallback } from 'react';
 import { 
   Building2, Plus, Search, Filter, Layers, Calendar, 
   User as UserIcon, RefreshCw, BarChart2, CheckCircle2, 
-  Clock, AlertCircle, MapPin, ChevronRight, HardHat, FileSpreadsheet, ExternalLink
+  Clock, AlertCircle, MapPin, ChevronRight, HardHat, FileSpreadsheet, ExternalLink, Lock
 } from 'lucide-react';
 import { Site, SiteStatus } from '../../types/site';
 import { User, CalendarEvent, OfficeMaster, DivisionMaster } from '../../types';
@@ -14,6 +14,12 @@ import { WorkerScheduleView } from './WorkerScheduleView';
 import { SiteFormModal } from './SiteFormModal';
 import { SiteDetailModal } from './SiteDetailModal';
 import { deriveSiteStatusFromSchedules, getSiteLinkedEvents, getSiteCodes } from '../../utils/siteUtils';
+import { SiteConstructionProgressSummary } from '../../types/constructionReport';
+import {
+  CONSTRUCTION_PROGRESS_UPDATED_EVENT,
+  fetchAllSitesConstructionProgress,
+  fetchConstructionReportMasterConfig,
+} from '../../utils/constructionReportApi';
 
 interface SiteManagementProps {
   currentUser: User;
@@ -44,6 +50,7 @@ export const SiteManagement: React.FC<SiteManagementProps> = ({
 }) => {
   const [sites, setSites] = useState<Site[]>([]);
   const [fetchedEvents, setFetchedEvents] = useState<CalendarEvent[]>([]);
+  const [sitesProgressMap, setSitesProgressMap] = useState<Record<string, SiteConstructionProgressSummary>>({});
   const [isLoading, setIsLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
 
@@ -108,15 +115,45 @@ export const SiteManagement: React.FC<SiteManagementProps> = ({
     [events, fetchedEvents]
   );
 
-  // 施工スケジュール登録状況・乗り込み日時(JST)に基づき各現場の有効ステータスを反映
+  // 工務日報由来の全現場サマリー（施工ステータス・EG完了数）を一括取得＋リアルタイム更新購読
+  useEffect(() => {
+    if (sites.length === 0) return;
+    let cancelled = false;
+    const loadAllProgress = async () => {
+      const cfg = await fetchConstructionReportMasterConfig();
+      const map = await fetchAllSitesConstructionProgress(sites, cfg);
+      if (!cancelled) {
+        setSitesProgressMap(map);
+      }
+    };
+    loadAllProgress();
+    const handleUpdated = () => {
+      loadAllProgress();
+    };
+    window.addEventListener(CONSTRUCTION_PROGRESS_UPDATED_EVENT, handleUpdated);
+    return () => {
+      cancelled = true;
+      window.removeEventListener(CONSTRUCTION_PROGRESS_UPDATED_EVENT, handleUpdated);
+    };
+  }, [sites]);
+
+  // 工務日報の施工ステータス（自動/手動）を最優先し、未登録現場はスケジュール判定へフォールバック
   const effectiveSites = useMemo(() => {
     const nowMs = Date.now();
     return sites.map((site) => {
+      const prog = sitesProgressMap[String(site.id)];
+      const hasReportDrivenProgress =
+        prog &&
+        (prog.statusSource === 'manual' ||
+          Object.keys(prog.egProgressMap || {}).length > 0);
+      if (hasReportDrivenProgress && prog?.derivedSiteStatus) {
+        return prog.derivedSiteStatus === site.status ? site : { ...site, status: prog.derivedSiteStatus };
+      }
       const linked = getSiteLinkedEvents(site, activeEvents);
       const derivedStatus = deriveSiteStatusFromSchedules(site, linked, nowMs);
       return derivedStatus === site.status ? site : { ...site, status: derivedStatus };
     });
-  }, [sites, activeEvents]);
+  }, [sites, activeEvents, sitesProgressMap]);
 
   // 指定された initialSiteId に基づき自動的に現場詳細モーダルをオープン
   useEffect(() => {
@@ -368,7 +405,13 @@ export const SiteManagement: React.FC<SiteManagementProps> = ({
           ) : (
             <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
               {filteredSites.map(site => {
-                const constructedCount = site.mainParts.filter(p => p.status === 'constructed' || p.status === 'inspected').length;
+                const siteProg = sitesProgressMap[String(site.id)];
+                const hasReportProg = Boolean(
+                  siteProg && Object.keys(siteProg.egProgressMap || {}).length > 0
+                );
+                const constructedCount = hasReportProg
+                  ? siteProg!.completedEgCount
+                  : site.mainParts.filter(p => p.status === 'constructed' || p.status === 'inspected').length;
                 const totalMain = site.mainParts.length;
                 const percent = totalMain > 0 ? Math.round((constructedCount / totalMain) * 100) : 0;
 
@@ -421,13 +464,21 @@ export const SiteManagement: React.FC<SiteManagementProps> = ({
                             </span>
                           )}
                         </div>
-                        <span className={`text-[10px] font-bold px-2 py-0.5 rounded-full shrink-0 whitespace-nowrap ${
-                          site.status === 'completed' ? 'bg-emerald-100 text-emerald-800' :
-                          site.status === 'in_progress' ? 'bg-blue-100 text-blue-800' :
-                          site.status === 'scheduled' ? 'bg-amber-100 text-amber-800' :
-                          site.status === 'on_hold' ? 'bg-rose-100 text-rose-800' :
-                          'bg-slate-100 text-slate-700'
-                        }`}>
+                        <span
+                          className={`inline-flex items-center gap-1 text-[10px] font-bold px-2 py-0.5 rounded-full shrink-0 whitespace-nowrap ${
+                            site.status === 'completed' ? 'bg-emerald-100 text-emerald-800' :
+                            site.status === 'in_progress' ? 'bg-blue-100 text-blue-800' :
+                            site.status === 'scheduled' ? 'bg-amber-100 text-amber-800' :
+                            site.status === 'on_hold' ? 'bg-rose-100 text-rose-800' :
+                            'bg-slate-100 text-slate-700'
+                          }`}
+                          title={
+                            siteProg?.statusSource === 'manual'
+                              ? '工務日報から手動設定されたステータス（現場管理からは変更不可）'
+                              : '工務日報のEG施工進捗から自動反映（現場管理からは変更不可）'
+                          }
+                        >
+                          <Lock className="w-2.5 h-2.5 opacity-70 shrink-0" />
                           {site.status === 'completed' ? '完了' :
                            site.status === 'in_progress' ? '施工中' :
                            site.status === 'scheduled' ? '予定済' :

@@ -8,6 +8,7 @@ import {
   Edit3,
   ExternalLink,
   Loader2,
+  Lock,
   Plus,
   Save,
   X,
@@ -664,18 +665,14 @@ export const SiteBasicInfoSection: React.FC<SiteBasicInfoSectionProps> = ({
                   </select>
                 </div>
                 <div>
-                  <label className="block text-[11px] font-bold text-slate-700 mb-1">全体進捗</label>
-                  <select
-                    value={infoForm.status || 'not_started'}
-                    onChange={(e) => setInfoForm((prev) => ({ ...prev, status: e.target.value as SiteStatus }))}
-                    className="w-full px-2.5 py-1.5 bg-white border border-slate-300 rounded-lg text-xs font-bold text-slate-800 focus:ring-1 focus:ring-indigo-500"
-                  >
-                    <option value="not_started">未着手</option>
-                    <option value="scheduled">予定済</option>
-                    <option value="in_progress">施工中</option>
-                    <option value="completed">全施工完了</option>
-                    <option value="on_hold">保留</option>
-                  </select>
+                  <label className="block text-[11px] font-bold text-slate-700 mb-1 flex items-center gap-1">
+                    <Lock className="w-3 h-3 text-slate-400" />
+                    全体施工ステータス（工務日報連動・変更不可）
+                  </label>
+                  <div className="w-full px-2.5 py-1.5 bg-slate-100 border border-slate-200 rounded-lg text-xs font-bold text-slate-700 flex items-center justify-between gap-2">
+                    <span>{SITE_STATUS_LABEL[currentSite.status] || '未着手'}</span>
+                    <span className="text-[10px] font-normal text-slate-500">工務日報から反映</span>
+                  </div>
                 </div>
               </div>
 

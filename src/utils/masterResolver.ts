@@ -575,6 +575,32 @@ export function isUserInMaintenanceDivision(
 }
 
 /**
+ * ユーザーが工務系部署に所属しているか判定する（マスターID / コード / 名称両対応）
+ */
+export function isUserInConstructionDivision(
+  user: Partial<User> | undefined | null,
+  divisions: DivisionMaster[] = []
+): boolean {
+  if (!user) return false;
+  const divMaster = getUserDivision(user, divisions);
+  if (divMaster) {
+    const code = (divMaster.code || '').trim().toUpperCase();
+    if (
+      code.startsWith('CONST') ||
+      code.startsWith('ENG') ||
+      code.includes('KOUMU') ||
+      (divMaster.name && (divMaster.name.includes('工務') || divMaster.name.includes('工事')))
+    ) {
+      return true;
+    }
+  }
+  return Boolean(
+    (user.division && (user.division.includes('工務') || user.division.includes('工事'))) ||
+    (user.department && (user.department.includes('工務') || user.department.includes('工事')))
+  );
+}
+
+/**
  * 拠点別設定リストから、拠点IDまたは名称（「名古屋」⇔「名古屋支店」等の表記ゆれ含む）で設定を解決する
  */
 export function findOfficeConfig<T extends { id?: string; officeId?: string; officeName?: string }>(

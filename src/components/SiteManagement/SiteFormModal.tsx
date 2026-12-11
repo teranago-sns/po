@@ -1,5 +1,5 @@
 import React, { useState, useEffect, useMemo } from 'react';
-import { X, Search, Database, Layers, Calendar, User as UserIcon, Plus, Trash2, CheckCircle2, AlertCircle, RefreshCw, MapPin, Building, FileText, ExternalLink, ChevronDown, ChevronRight } from 'lucide-react';
+import { X, Search, Database, Layers, Calendar, User as UserIcon, Plus, Trash2, CheckCircle2, AlertCircle, RefreshCw, MapPin, Building, FileText, ExternalLink, ChevronDown, ChevronRight, Lock } from 'lucide-react';
 import { Site, SiteMainPart, SiteSubPart, ExternalSiteLookupResult } from '../../types/site';
 import { User } from '../../types';
 import { API_BASE_URL } from '../../config/api';
@@ -1041,18 +1041,25 @@ export const SiteFormModal: React.FC<SiteFormModalProps> = ({
                       </div>
 
                       <div>
-                        <label className="text-[10px] text-slate-500 font-semibold block">進捗状況</label>
-                        <select
-                          value={part.status}
-                          onChange={(e) => handleUpdatePart(index, { status: e.target.value as any })}
-                          className="w-full px-2 py-1 bg-white border border-slate-300 rounded text-[11px] font-semibold text-indigo-700"
-                        >
-                          <option value="waiting_stock">入庫待ち</option>
-                          <option value="stock_in">入庫済</option>
-                          <option value="stock_out">出庫済</option>
-                          <option value="constructed">施工済</option>
-                          <option value="inspected">自主検査済</option>
-                        </select>
+                        <label className="text-[10px] text-slate-500 font-semibold flex items-center gap-1">
+                          <Lock className="w-2.5 h-2.5 text-slate-400" />
+                          資材・施工状況（工務日報連動）
+                        </label>
+                        {(() => {
+                          const invStatus = deriveInventoryPartStatus(part.inStockDate, part.outStockDate);
+                          return (
+                            <div className="w-full px-2 py-1 bg-slate-100 border border-slate-200 rounded text-[11px] font-semibold text-slate-600 flex items-center justify-between gap-1">
+                              <span>
+                                {invStatus === 'stock_out'
+                                  ? '出庫済'
+                                  : invStatus === 'stock_in'
+                                  ? '入庫済'
+                                  : '入庫待ち'}
+                              </span>
+                              <span className="text-[9px] text-slate-400 font-normal">施工は日報反映</span>
+                            </div>
+                          );
+                        })()}
                       </div>
                     </div>
 

@@ -599,52 +599,190 @@ export interface InspectionItem {
   eventId?: string;
 }
 
+export interface ExcelParseDiagnostics {
+  sheetName: string;
+  headerRowIndex: number;        // 0-based row index in rawData
+  headerRowNumber: number;       // 1-based Excel row number
+  jobNoColIndex: number;         // -1 if not detected
+  jobNoHeaderLabel: string;      // detected header label (original text)
+  fallbackJobNoCount: number;    // count of items that fell back to W-xxxx
+  sampleJobNos: string[];        // first 5 parsed jobNos
+  detectedHeaders: string[];     // non-empty headers on detected header row
+}
+
+/** 仮採番の作業No（W-1005 など）かどうかを判定 */
+export function isDummyJobNo(jobNo?: string | null): boolean {
+  return /^W-\d+$/i.test(String(jobNo || '').trim());
+}
+
+/** ヘッダー比較用の正規化（全角→半角NFKC・空白/改行除去・末尾記号除去・小文字化） */
+function normalizeHeaderLabel(raw: any): string {
+  if (raw === null || raw === undefined) return '';
+  return String(raw)
+    .normalize('NFKC')
+    .replace(/[\s\u3000\r\n\t]+/g, '')
+    .replace(/[.．。:：]+$/g, '')
+    .toLowerCase();
+}
+
+/** セルから文字列・日付・数値を欠落なく取得（表示値 w のゼロ埋め・未キャッシュ値も救済） */
+function extractCellValue(cell: XLSX.CellObject | undefined): any {
+  if (!cell) return '';
+  if (cell.t === 'd' && cell.v instanceof Date) {
+    return cell.v;
+  }
+  const formatted = typeof cell.w === 'string' ? cell.w.trim() : '';
+  if (cell.t === 'n') {
+    // ゼロ埋め数値書式（例: 01311445）は表示文字列 w を優先して先頭ゼロを保持
+    if (formatted && /^0\d+$/.test(formatted)) {
+      return formatted;
+    }
+    return cell.v !== undefined && cell.v !== null ? cell.v : formatted;
+  }
+  if (cell.t === 's') {
+    if (cell.v !== undefined && cell.v !== null && String(cell.v).trim() !== '') {
+      return String(cell.v);
+    }
+    return formatted;
+  }
+  if (cell.v !== undefined && cell.v !== null && String(cell.v).trim() !== '') {
+    return cell.v;
+  }
+  return formatted;
+}
+
+/**
+ * シートデータを全行配列に変換する堅牢リーダー
+ * - cell.v だけでなく cell.w（ゼロ埋め表示値・数式表示値）も安全に救済
+ * - ヘッダー帯（先頭20行）の結合セル（縦結合 A4:A5 等）を展開して取りこぼしを防止
+ * - sheet['!ref'] 欠損時は従来の sheet_to_json へフォールバック
+ */
+function readSheetRowsRobust(sheet: XLSX.WorkSheet): { rows: any[][]; startRowOffset: number } {
+  const ref = sheet['!ref'];
+  if (!ref) {
+    return {
+      rows: XLSX.utils.sheet_to_json<any[]>(sheet, { header: 1, defval: '' }),
+      startRowOffset: 0,
+    };
+  }
+
+  try {
+    const range = XLSX.utils.decode_range(ref);
+    const rowCount = range.e.r - range.s.r + 1;
+    const colCount = range.e.c - range.s.c + 1;
+    const rows: any[][] = Array.from({ length: rowCount }, () => Array(colCount).fill(''));
+
+    for (let r = range.s.r; r <= range.e.r; r++) {
+      const rowArr = rows[r - range.s.r];
+      for (let c = range.s.c; c <= range.e.c; c++) {
+        const addr = XLSX.utils.encode_cell({ r, c });
+        const cell = sheet[addr] as XLSX.CellObject | undefined;
+        if (cell) {
+          rowArr[c - range.s.c] = extractCellValue(cell);
+        }
+      }
+    }
+
+    // ヘッダー帯（先頭20行にかかる結合セル）を展開し、2行縦結合ヘッダー等の空セル化を防止
+    const merges = sheet['!merges'] as XLSX.Range[] | undefined;
+    if (Array.isArray(merges) && merges.length > 0) {
+      for (const m of merges) {
+        if (m.s.r > range.s.r + 20) continue;
+        const srcRowIdx = m.s.r - range.s.r;
+        const srcColIdx = m.s.c - range.s.c;
+        if (srcRowIdx < 0 || srcRowIdx >= rowCount || srcColIdx < 0 || srcColIdx >= colCount) continue;
+        const masterVal = rows[srcRowIdx][srcColIdx];
+        if (masterVal === '' || masterVal === null || masterVal === undefined) continue;
+
+        const maxR = Math.min(m.e.r, range.s.r + 20, range.e.r);
+        const maxC = Math.min(m.e.c, range.e.c);
+        for (let r = m.s.r; r <= maxR; r++) {
+          for (let c = m.s.c; c <= maxC; c++) {
+            const ri = r - range.s.r;
+            const ci = c - range.s.c;
+            if (ri >= 0 && ri < rowCount && ci >= 0 && ci < colCount && rows[ri][ci] === '') {
+              rows[ri][ci] = masterVal;
+            }
+          }
+        }
+      }
+    }
+
+    return { rows, startRowOffset: range.s.r };
+  } catch (err) {
+    console.warn('readSheetRowsRobust fallback to sheet_to_json:', err);
+    return {
+      rows: XLSX.utils.sheet_to_json<any[]>(sheet, { header: 1, defval: '' }),
+      startRowOffset: 0,
+    };
+  }
+}
+
 /** C1 セルまたは任意のセルから「YYYY-MM」形式の対象年月を推測する (例: 2026/08 -> 2026-08) */
 export function extractTargetYearMonth(sheet: XLSX.WorkSheet): string {
   try {
     const candidateCells = ['C1', 'B1', 'A1', 'D1', 'C2', 'B2'];
     for (const cellKey of candidateCells) {
-      const cell = sheet[cellKey];
+      const cell = sheet[cellKey] as XLSX.CellObject | undefined;
       if (!cell) continue;
 
-      const val = cell.v !== undefined ? cell.v : (cell.w || String(cell));
-      if (typeof val === 'number') {
-        // Excel日付シリアル値の場合
-        const dateObj = XLSX.SSF.parse_date_code(val);
-        if (dateObj && dateObj.y && dateObj.m) {
-          return `${dateObj.y}-${String(dateObj.m).padStart(2, '0')}`;
+      if (cell.v instanceof Date && !isNaN(cell.v.getTime())) {
+        // SheetJS の cellDates: true で生成された Date はローカル/UTCズレを防ぐため JST (+9h) 補正を含めず年月日を取得
+        const y = cell.v.getFullYear();
+        const m = cell.v.getMonth() + 1;
+        if (y >= 2000 && y <= 2100) {
+          return `${y}-${String(m).padStart(2, '0')}`;
         }
       }
-      const strVal = String(val);
-      // '2026/08' や '2026-08' や '2026年8月' を正規表現で抽出
-      const match = strVal.match(/(\d{4})[年/.-]\s*(\d{1,2})/);
-      if (match) {
-        const year = match[1];
-        const month = String(parseInt(match[2], 10)).padStart(2, '0');
-        return `${year}-${month}`;
+
+      const candidates = [cell.w, cell.v].filter((v) => v !== undefined && v !== null);
+      for (const val of candidates) {
+        if (typeof val === 'number') {
+          // Excel日付シリアル値の場合
+          const dateObj = XLSX.SSF.parse_date_code(val);
+          if (dateObj && dateObj.y && dateObj.m) {
+            return `${dateObj.y}-${String(dateObj.m).padStart(2, '0')}`;
+          }
+        }
+        const strVal = String(val).normalize('NFKC');
+        // '2026/08' や '2026-08' や '2026年8月' を正規表現で抽出
+        const match = strVal.match(/(\d{4})[年/.-]\s*(\d{1,2})/);
+        if (match) {
+          const year = match[1];
+          const month = String(parseInt(match[2], 10)).padStart(2, '0');
+          return `${year}-${month}`;
+        }
       }
     }
   } catch (err) {
     console.warn('Failed to parse C1 date:', err);
   }
 
-  // デフォルトは 2026-08 または当月
-  const now = new Date();
-  const year = now.getFullYear();
-  const month = String(now.getMonth() + 1).padStart(2, '0');
+  // デフォルトは JST 基準の当月
+  const nowJst = new Date(Date.now() + 9 * 60 * 60 * 1000);
+  const year = nowJst.getUTCFullYear();
+  const month = String(nowJst.getUTCMonth() + 1).padStart(2, '0');
   return `${year}-${month}`;
 }
 
-/** Excel日付シリアル値または文字列を YYYY-MM-DD 形式に変換するヘルパー */
+/** Excel日付シリアル値・Dateオブジェクト・文字列を YYYY-MM-DD 形式に変換するヘルパー */
 function formatExcelDate(cellVal: any): string | undefined {
   if (!cellVal) return undefined;
+  if (cellVal instanceof Date && !isNaN(cellVal.getTime())) {
+    const y = cellVal.getFullYear();
+    const m = String(cellVal.getMonth() + 1).padStart(2, '0');
+    const d = String(cellVal.getDate()).padStart(2, '0');
+    if (y >= 2000 && y <= 2100) {
+      return `${y}-${m}-${d}`;
+    }
+  }
   if (typeof cellVal === 'number') {
     const dateObj = XLSX.SSF.parse_date_code(cellVal);
     if (dateObj && dateObj.y && dateObj.m && dateObj.d) {
       return `${dateObj.y}-${String(dateObj.m).padStart(2, '0')}-${String(dateObj.d).padStart(2, '0')}`;
     }
   }
-  const str = String(cellVal).trim();
+  const str = String(cellVal).normalize('NFKC').trim();
   const match = str.match(/(\d{4})[年/.-]\s*(\d{1,2})[月/.-]\s*(\d{1,2})/);
   if (match) {
     return `${match[1]}-${String(parseInt(match[2], 10)).padStart(2, '0')}-${String(parseInt(match[3], 10)).padStart(2, '0')}`;
@@ -677,6 +815,7 @@ export function parseInspectionExcel(
   targetYearMonth: string;
   items: InspectionItem[];
   error?: string;
+  diagnostics?: ExcelParseDiagnostics;
 } {
   try {
     const workbook = XLSX.read(fileBuffer, { type: 'array', cellDates: true, cellStyles: true });
@@ -688,48 +827,74 @@ export function parseInspectionExcel(
     const sheet = workbook.Sheets[firstSheetName];
     const targetYearMonth = extractTargetYearMonth(sheet);
 
-    // シートデータを全行配列に変換
-    const rawData = XLSX.utils.sheet_to_json<any[]>(sheet, { header: 1, defval: '' });
+    // シートデータを全行配列に変換（結合ヘッダー展開・表示値 w 救済対応）
+    const { rows: rawData, startRowOffset } = readSheetRowsRobust(sheet);
     if (!rawData || rawData.length === 0) {
       return { targetYearMonth, items: [], error: 'シートにデータが存在しません。' };
     }
 
-    // ヘッダー行を探す（「現場名」または「作業No」が含まれる行を探す）
+    // ヘッダー行を探す（複数キーワードの一致数スコアリングで誤検出を防止）
+    const headerScoreKeywords = [
+      '作業no', '作業番号', '作業コード', '作業№',
+      '現場名', '現場名称', '物件名',
+      '現場コード', '現場cd',
+      '点検日', '作業区分', '契約no', '台数', '住所', '地区',
+    ];
     let headerRowIndex = -1;
-    for (let i = 0; i < Math.min(15, rawData.length); i++) {
+    let bestScore = 0;
+    let firstSingleMatchIdx = -1;
+
+    for (let i = 0; i < Math.min(20, rawData.length); i++) {
       const row = rawData[i];
-      if (Array.isArray(row) && row.some((cell) => {
-        const s = String(cell).trim();
-        return s === '現場名' || s === '作業No' || s === '現場コード';
-      })) {
+      if (!Array.isArray(row)) continue;
+      let score = 0;
+      let hasPrimary = false;
+      for (const cell of row) {
+        const norm = normalizeHeaderLabel(cell);
+        if (!norm) continue;
+        if (headerScoreKeywords.some((kw) => norm === kw)) {
+          score += 1;
+        }
+        if (norm === '現場名' || norm === '作業no' || norm === '作業番号' || norm === '作業№' || norm === '現場コード') {
+          hasPrimary = true;
+        }
+      }
+      if (hasPrimary && firstSingleMatchIdx === -1) {
+        firstSingleMatchIdx = i;
+      }
+      if (score >= 2 && score > bestScore) {
+        bestScore = score;
         headerRowIndex = i;
-        break;
       }
     }
 
     if (headerRowIndex === -1) {
-      headerRowIndex = rawData.length > 4 ? 4 : 0;
+      headerRowIndex = firstSingleMatchIdx !== -1 ? firstSingleMatchIdx : (rawData.length > 4 ? 4 : 0);
     }
 
-    const headers = (rawData[headerRowIndex] as any[]).map((h) => String(h || '').trim());
-    
-    // 各項目の列インデックスを特定 (完全一致優先、次に部分一致)
+    const rawHeaders = (rawData[headerRowIndex] as any[]).map((h) => String(h || '').trim());
+    const normalizedHeaders = rawHeaders.map((h) => normalizeHeaderLabel(h));
+
+    // 各項目の列インデックスを特定 (正規化完全一致優先、次に正規化部分一致)
     const findCol = (exactKeywords: string[], includeKeywords: string[] = []): number => {
-      // 1. 完全一致
-      const exactIndex = headers.findIndex((h) => exactKeywords.some((kw) => h === kw));
+      const normExact = exactKeywords.map((kw) => normalizeHeaderLabel(kw));
+      const exactIndex = normalizedHeaders.findIndex((h) => h && normExact.some((kw) => h === kw));
       if (exactIndex !== -1) return exactIndex;
-      // 2. 部分一致 (厳密なキーワードのみ)
       if (includeKeywords.length > 0) {
-        return headers.findIndex((h) => includeKeywords.some((kw) => h.includes(kw)));
+        const normInclude = includeKeywords.map((kw) => normalizeHeaderLabel(kw));
+        return normalizedHeaders.findIndex((h) => h && normInclude.some((kw) => h.includes(kw)));
       }
       return -1;
     };
 
-    const jobNoCol = findCol(['作業No', '作業番号', '作業NO', '作業№', '作業コード'], ['作業No', '作業番号', '作業NO']);
+    let jobNoCol = findCol(
+      ['作業No', '作業番号', '作業NO', '作業№', '作業コード', '受付No', '受付番号'],
+      ['作業No', '作業番号', '作業NO', '作業№', '作業コード', '受付No', '受付番号']
+    );
     const dateCol = findCol(['点検日', '作業日', '予定日', '実施日'], ['点検日']);
     const workCatCol = findCol(['作業区分', '区分'], ['作業区分']);
     const workNameCol = findCol(['作業名', '作業種別', '作業内容'], ['作業名']);
-    const contractNoCol = findCol(['契約No', '契約番号', '契約NO', '契約CD'], ['契約No', '契約番号']);
+    const contractNoCol = findCol(['契約No', '契約番号', '契約NO', '契約CD', '契約№'], ['契約No', '契約番号', '契約№']);
     const siteCodeCol = findCol(['現場コード', '現場CD', '現場番号'], ['現場コード', '現場CD']);
     const siteCol = findCol(['現場名', '現場名称', '物件名', '現場名/物件名'], ['現場名', '現場名称', '物件名']); // '現場' 単体での部分一致は現場コードと誤認するため除外
     const areaCol = findCol(['地区', 'エリア', '地域'], ['地区']);
@@ -742,29 +907,53 @@ export function parseInspectionExcel(
     const deptCol = findCol(['部門', '部門名', '部署'], ['部門名', '部門']);
     const personCol = findCol(['担当者名', '担当者'], ['担当者名', '担当者']);
 
+    // 作業Noヘッダーの表記ゆれ・欠落時のセーフティ救済:
+    // 他列と重複せず、先頭列(A列)のデータ行が 6〜10 桁の数字コード（例: 01311445）で構成されている場合はA列を作業No列として救済
+    if (jobNoCol === -1) {
+      const usedCols = new Set([dateCol, workCatCol, workNameCol, contractNoCol, siteCodeCol, siteCol, areaCol, addrCol, qtyCol, rulesCol, deptCol, personCol]);
+      if (!usedCols.has(0)) {
+        const col0Header = normalizedHeaders[0] || '';
+        const isPlausibleHeader = col0Header === '' || col0Header === 'no' || col0Header === '番号' || col0Header.includes('作業') || col0Header.includes('管理no');
+        if (isPlausibleHeader) {
+          let numericCodeHits = 0;
+          let sampled = 0;
+          for (let r = headerRowIndex + 1; r < Math.min(rawData.length, headerRowIndex + 25); r++) {
+            const val = normalizeSiteCode(rawData[r]?.[0]);
+            if (!val) continue;
+            sampled += 1;
+            if (/^\d{6,10}$/.test(val)) numericCodeHits += 1;
+          }
+          if (sampled >= 1 && numericCodeHits / sampled >= 0.7) {
+            jobNoCol = 0;
+          }
+        }
+      }
+    }
+
     const items: InspectionItem[] = [];
+    let fallbackJobNoCount = 0;
 
     // データ行を順次パース
     for (let r = headerRowIndex + 1; r < rawData.length; r++) {
       const row = rawData[r] as any[];
       if (!row || row.length === 0) continue;
 
-      const jobNo = jobNoCol !== -1 && row[jobNoCol] !== undefined ? String(row[jobNoCol]).trim() : '';
+      const rawJobNo = jobNoCol !== -1 && row[jobNoCol] !== undefined ? normalizeSiteCode(row[jobNoCol]) : '';
       const rawSiteName = siteCol !== -1 && row[siteCol] !== undefined ? String(row[siteCol]).trim() : '';
-      const rawSiteCode = siteCodeCol !== -1 && row[siteCodeCol] !== undefined ? String(row[siteCodeCol]).trim() : '';
+      const rawSiteCode = siteCodeCol !== -1 && row[siteCodeCol] !== undefined ? normalizeSiteCode(row[siteCodeCol]) : '';
       const address = addrCol !== -1 && row[addrCol] !== undefined ? String(row[addrCol]).trim() : '';
       const quantity = qtyCol !== -1 && row[qtyCol] !== undefined ? String(row[qtyCol]).trim() : '1';
       const customerRules = rulesCol !== -1 && row[rulesCol] !== undefined ? String(row[rulesCol]).trim() : '';
 
       // 空行スキップ（現場名も作業Noもない行）
-      if (!rawSiteName && !rawSiteCode && !jobNo) continue;
+      if (!rawSiteName && !rawSiteCode && !rawJobNo) continue;
 
       const initialDate = dateCol !== -1 ? formatExcelDate(row[dateCol]) : undefined;
       const workCategory = workCatCol !== -1 && row[workCatCol] !== undefined ? String(row[workCatCol]).trim() : undefined;
       const rawWorkName = workNameCol !== -1 && row[workNameCol] !== undefined ? String(row[workNameCol]).trim() : undefined;
       const workName = resolveWorkName(workCategory, rawWorkName);
 
-      const contractNo = contractNoCol !== -1 && row[contractNoCol] !== undefined ? String(row[contractNoCol]).trim() : undefined;
+      const contractNo = contractNoCol !== -1 && row[contractNoCol] !== undefined ? normalizeSiteCode(row[contractNoCol]) || undefined : undefined;
       const siteCode = rawSiteCode || undefined;
       const siteName = rawSiteName || (rawSiteCode ? `現場(${rawSiteCode})` : `現場 ${r}`);
       const area = areaCol !== -1 && row[areaCol] !== undefined ? String(row[areaCol]).trim() : undefined;
@@ -790,12 +979,17 @@ export function parseInspectionExcel(
         }
       }
 
+      const resolvedJobNo = rawJobNo || `W-${1000 + r}`;
+      if (!rawJobNo) {
+        fallbackJobNoCount += 1;
+      }
+
       items.push({
         id: `insp_${Date.now()}_${r}_${Math.random().toString(36).substring(2, 7)}`,
         targetYearMonth,
         siteName,
         address: address || '住所未設定',
-        jobNo: jobNo || `W-${1000 + r}`,
+        jobNo: resolvedJobNo,
         quantity: quantity || 1,
         customerRules: customerRules || 'なし',
         workCategory,
@@ -815,12 +1009,277 @@ export function parseInspectionExcel(
     // 過去同一現場コードからの最新メタデータ（A）および仮配置時間の自動引き継ぎ適用
     const finalItems = batchApplyMasterToItems(items);
 
-    return { targetYearMonth, items: finalItems };
+    const diagnostics: ExcelParseDiagnostics = {
+      sheetName: firstSheetName,
+      headerRowIndex,
+      headerRowNumber: headerRowIndex + startRowOffset + 1,
+      jobNoColIndex: jobNoCol,
+      jobNoHeaderLabel: jobNoCol !== -1 ? (rawHeaders[jobNoCol] || `(列${jobNoCol + 1})`) : '',
+      fallbackJobNoCount,
+      sampleJobNos: finalItems.slice(0, 5).map((it) => it.jobNo),
+      detectedHeaders: rawHeaders.filter(Boolean).slice(0, 12),
+    };
+
+    return { targetYearMonth, items: finalItems, diagnostics };
   } catch (err: any) {
     console.error('Failed to parse Excel file:', err);
     return { targetYearMonth: '', items: [], error: 'Excelファイルの読み込みに失敗しました: ' + (err.message || '') };
   }
 }
+
+export type JobNoMatchReason =
+  | 'exactJobNo'
+  | 'siteCode+contractNo+workCat+qty'
+  | 'siteCode+contractNo+workCat'
+  | 'siteCode+workName+qty'
+  | 'siteCode+siteName'
+  | 'siteName+workName+qty'
+  | 'siteName';
+
+export interface JobNoReplacementMatch {
+  existingItemId: string;
+  siteName: string;
+  siteCode?: string;
+  workName?: string;
+  quantity?: string | number;
+  assignedDate?: string;
+  status: InspectionItem['status'];
+  oldJobNo: string;
+  newJobNo: string;
+  matchedBy: JobNoMatchReason;
+  changed: boolean;
+  eventId?: string;
+}
+
+export interface JobNoReplacementPlan {
+  updatedItems: InspectionItem[];
+  matches: JobNoReplacementMatch[];
+  replacedCount: number;
+  unchangedMatchedCount: number;
+  unmatchedExisting: InspectionItem[];
+  unmatchedExcel: InspectionItem[];
+  calendarEventUpdates: Array<{
+    itemId: string;
+    eventId?: string;
+    siteName: string;
+    oldJobNo: string;
+    newJobNo: string;
+  }>;
+}
+
+function normCodeForMatch(raw?: string | number | null): string {
+  const norm = normalizeSiteCode(raw);
+  if (!norm) return '';
+  return stripLeadingZeros(norm);
+}
+
+function normTextForMatch(raw?: string | number | null): string {
+  if (raw === null || raw === undefined) return '';
+  return String(raw)
+    .normalize('NFKC')
+    .replace(/[\s\u3000]+/g, '')
+    .toLowerCase();
+}
+
+function normQtyForMatch(raw?: string | number | null): string {
+  if (raw === null || raw === undefined) return '';
+  return String(raw).normalize('NFKC').trim();
+}
+
+/**
+ * 既存の点検データ（仮配置・担当者・備考・確定状態）を完全に保持したまま、
+ * Excelから読み込んだ正しい作業No（非ダミー）を1対1照合で安全に差し替えるプランを構築する
+ */
+export function buildJobNoReplacementPlan(
+  existingItems: InspectionItem[],
+  excelItems: InspectionItem[]
+): JobNoReplacementPlan {
+  // 仮採番（W-xxxx）ではない有効な作業Noを持つExcel行のみを差し替え候補にする
+  const validExcelCandidates = excelItems
+    .map((item, idx) => ({ item, idx }))
+    .filter(({ item }) => Boolean(item.jobNo && item.jobNo.trim() && !isDummyJobNo(item.jobNo)));
+
+  const usedExcelIdx = new Set<number>();
+  const matchedMap = new Map<string, { excelItem: InspectionItem; reason: JobNoMatchReason }>();
+
+  const runPass = (
+    reason: JobNoMatchReason,
+    predicate: (ex: InspectionItem, xl: InspectionItem) => boolean,
+    onlyExistingPredicate?: (ex: InspectionItem) => boolean
+  ) => {
+    for (const ex of existingItems) {
+      if (matchedMap.has(ex.id)) continue;
+      if (onlyExistingPredicate && !onlyExistingPredicate(ex)) continue;
+
+      // 複数候補がある場合は現場名・点検日・地区が一致するものを優先
+      const candidates = validExcelCandidates.filter(
+        ({ idx, item }) => !usedExcelIdx.has(idx) && predicate(ex, item)
+      );
+      if (candidates.length === 0) continue;
+
+      let chosen = candidates[0];
+      if (candidates.length > 1) {
+        const exName = normTextForMatch(ex.siteName);
+        const exArea = normTextForMatch(ex.area);
+        const exInitDate = ex.initialDate || '';
+        chosen = candidates
+          .map((c) => {
+            let bonus = 0;
+            if (exName && normTextForMatch(c.item.siteName) === exName) bonus += 4;
+            if (exInitDate && c.item.initialDate === exInitDate) bonus += 2;
+            if (exArea && normTextForMatch(c.item.area) === exArea) bonus += 1;
+            return { c, bonus };
+          })
+          .sort((a, b) => b.bonus - a.bonus)[0].c;
+      }
+
+      usedExcelIdx.add(chosen.idx);
+      matchedMap.set(ex.id, { excelItem: chosen.item, reason });
+    }
+  };
+
+  // Pass 0: すでに正しい作業Noが入っている行は同じ作業Noと最優先でペアリング（枠の取り合い防止）
+  runPass(
+    'exactJobNo',
+    (ex, xl) => {
+      const a = normCodeForMatch(ex.jobNo);
+      const b = normCodeForMatch(xl.jobNo);
+      return Boolean(a && b && a === b);
+    },
+    (ex) => Boolean(ex.jobNo && !isDummyJobNo(ex.jobNo))
+  );
+
+  // Pass 1: 現場コード + 契約No + 作業区分 + 台数
+  runPass('siteCode+contractNo+workCat+qty', (ex, xl) => {
+    const scA = normCodeForMatch(ex.siteCode);
+    const scB = normCodeForMatch(xl.siteCode);
+    const cnA = normCodeForMatch(ex.contractNo);
+    const cnB = normCodeForMatch(xl.contractNo);
+    const wcA = normTextForMatch(ex.workCategory || ex.workName);
+    const wcB = normTextForMatch(xl.workCategory || xl.workName);
+    const qA = normQtyForMatch(ex.quantity);
+    const qB = normQtyForMatch(xl.quantity);
+    return Boolean(scA && scA === scB && cnA && cnA === cnB && wcA && wcA === wcB && qA && qA === qB);
+  });
+
+  // Pass 2: 現場コード + 契約No + 作業区分/作業名
+  runPass('siteCode+contractNo+workCat', (ex, xl) => {
+    const scA = normCodeForMatch(ex.siteCode);
+    const scB = normCodeForMatch(xl.siteCode);
+    const cnA = normCodeForMatch(ex.contractNo);
+    const cnB = normCodeForMatch(xl.contractNo);
+    const wnA = normTextForMatch(ex.workName);
+    const wnB = normTextForMatch(xl.workName);
+    return Boolean(scA && scA === scB && cnA && cnA === cnB && (!wnA || !wnB || wnA === wnB));
+  });
+
+  // Pass 3: 現場コード + 作業名 + 台数
+  runPass('siteCode+workName+qty', (ex, xl) => {
+    const scA = normCodeForMatch(ex.siteCode);
+    const scB = normCodeForMatch(xl.siteCode);
+    const wnA = normTextForMatch(ex.workName);
+    const wnB = normTextForMatch(xl.workName);
+    const qA = normQtyForMatch(ex.quantity);
+    const qB = normQtyForMatch(xl.quantity);
+    return Boolean(scA && scA === scB && wnA && wnA === wnB && qA && qA === qB);
+  });
+
+  // Pass 4: 現場コード + 現場名
+  runPass('siteCode+siteName', (ex, xl) => {
+    const scA = normCodeForMatch(ex.siteCode);
+    const scB = normCodeForMatch(xl.siteCode);
+    const snA = normTextForMatch(ex.siteName);
+    const snB = normTextForMatch(xl.siteName);
+    return Boolean(scA && scA === scB && (!snA || !snB || snA === snB));
+  });
+
+  // Pass 5: 現場名 + 作業名 + 台数（現場コード欠落時のフォールバック）
+  runPass('siteName+workName+qty', (ex, xl) => {
+    const snA = normTextForMatch(ex.siteName);
+    const snB = normTextForMatch(xl.siteName);
+    const wnA = normTextForMatch(ex.workName);
+    const wnB = normTextForMatch(xl.workName);
+    const qA = normQtyForMatch(ex.quantity);
+    const qB = normQtyForMatch(xl.quantity);
+    return Boolean(snA && snA === snB && wnA && wnA === wnB && qA && qA === qB);
+  });
+
+  // Pass 6: 現場名のみ（最終フォールバック）
+  runPass('siteName', (ex, xl) => {
+    const snA = normTextForMatch(ex.siteName);
+    const snB = normTextForMatch(xl.siteName);
+    return Boolean(snA && snA === snB);
+  });
+
+  const matches: JobNoReplacementMatch[] = [];
+  const unmatchedExisting: InspectionItem[] = [];
+  const calendarEventUpdates: JobNoReplacementPlan['calendarEventUpdates'] = [];
+  let replacedCount = 0;
+  let unchangedMatchedCount = 0;
+
+  const updatedItems = existingItems.map((ex) => {
+    const hit = matchedMap.get(ex.id);
+    if (!hit) {
+      unmatchedExisting.push(ex);
+      return ex;
+    }
+
+    const oldJobNo = String(ex.jobNo || '').trim();
+    const newJobNo = String(hit.excelItem.jobNo || '').trim();
+    const changed = oldJobNo !== newJobNo;
+
+    if (changed) {
+      replacedCount += 1;
+      if (ex.status === 'registered' || ex.eventId) {
+        calendarEventUpdates.push({
+          itemId: ex.id,
+          eventId: ex.eventId,
+          siteName: ex.siteName,
+          oldJobNo,
+          newJobNo,
+        });
+      }
+    } else {
+      unchangedMatchedCount += 1;
+    }
+
+    matches.push({
+      existingItemId: ex.id,
+      siteName: ex.siteName,
+      siteCode: ex.siteCode || hit.excelItem.siteCode,
+      workName: ex.workName,
+      quantity: ex.quantity,
+      assignedDate: ex.assignedDate,
+      status: ex.status,
+      oldJobNo,
+      newJobNo,
+      matchedBy: hit.reason,
+      changed,
+      eventId: ex.eventId,
+    });
+
+    return {
+      ...ex,
+      jobNo: newJobNo,
+      siteCode: ex.siteCode || hit.excelItem.siteCode,
+      contractNo: ex.contractNo || hit.excelItem.contractNo,
+      draftSavedAt: new Date().toISOString(),
+    };
+  });
+
+  const unmatchedExcel = excelItems.filter((_, idx) => !usedExcelIdx.has(idx));
+
+  return {
+    updatedItems,
+    matches,
+    replacedCount,
+    unchangedMatchedCount,
+    unmatchedExisting,
+    unmatchedExcel,
+    calendarEventUpdates,
+  };
+}
+
 
 /** 実データと同じ26列フォーマットのサンプルExcelファイルを生成・ダウンロードする */
 export function generateSampleInspectionExcel(targetYearMonth: string = '2026-08') {

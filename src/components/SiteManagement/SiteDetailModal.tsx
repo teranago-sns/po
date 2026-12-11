@@ -4,7 +4,7 @@ import {
   ExternalLink, MessageSquare, Send, CheckCircle2, Clock, 
   FileText, Paperclip, Trash2, Edit3, Save, RefreshCw, AlertCircle, FileSpreadsheet, Download, Eye, HardHat,
   Camera, Upload, UploadCloud, Image as ImageIcon, Loader2, Database, Search, LayoutDashboard, Plus,
-  ChevronDown, ChevronRight
+  ChevronDown, ChevronRight, Lock, History
 } from 'lucide-react';
 import { Site, SiteMainPart, SiteSubPart, SiteComment, SiteStatus, PartStatus, SiteAttachment, ExternalSiteLookupResult } from '../../types/site';
 import { User, AttachmentFile, CalendarEvent, OfficeMaster, DivisionMaster } from '../../types';
@@ -41,6 +41,17 @@ import { SiteDashboardTab } from './SiteDashboardTab';
 import { SiteSelfInspectionTab } from './SiteSelfInspectionTab';
 import { SiteInputTab } from './SiteInputTab';
 import { useSiteSelfInspection } from './useSiteSelfInspection';
+import {
+  ConstructionReportMasterConfig,
+  SiteConstructionProgressSummary,
+} from '../../types/constructionReport';
+import {
+  CONSTRUCTION_PROGRESS_UPDATED_EVENT,
+  createDefaultConstructionMasterConfig,
+  fetchConstructionReportMasterConfig,
+  fetchSiteConstructionProgress,
+  getStepBadgeClasses,
+} from '../../utils/constructionReportApi';
 
 interface SiteDetailModalProps {
   site: Site | null;
@@ -249,6 +260,40 @@ export const SiteDetailModal: React.FC<SiteDetailModalProps> = ({
   const [currentSite, setCurrentSite] = useState<Site | null>(site);
   const [confirmModal, setConfirmModal] = useState<ConfirmModalState>({ isOpen: false, title: '', message: '' });
 
+  // 工務日報由来のEG進捗・施工ステータス（読み取り専用・自動反映）
+  const [constructionConfig, setConstructionConfig] = useState<ConstructionReportMasterConfig>(() =>
+    createDefaultConstructionMasterConfig()
+  );
+  const [constructionProgress, setConstructionProgress] =
+    useState<SiteConstructionProgressSummary | null>(null);
+  const [expandedEgHistoryIds, setExpandedEgHistoryIds] = useState<Record<string, boolean>>({});
+
+  useEffect(() => {
+    if (!isOpen || !currentSite?.id) return;
+    let cancelled = false;
+    const loadProgress = async () => {
+      const cfg = await fetchConstructionReportMasterConfig();
+      if (cancelled) return;
+      setConstructionConfig(cfg);
+      const summary = await fetchSiteConstructionProgress(currentSite.id, {
+        site: currentSite,
+        config: cfg,
+      });
+      if (!cancelled) {
+        setConstructionProgress(summary);
+      }
+    };
+    loadProgress();
+    const handleUpdated = () => {
+      loadProgress();
+    };
+    window.addEventListener(CONSTRUCTION_PROGRESS_UPDATED_EVENT, handleUpdated);
+    return () => {
+      cancelled = true;
+      window.removeEventListener(CONSTRUCTION_PROGRESS_UPDATED_EVENT, handleUpdated);
+    };
+  }, [isOpen, currentSite?.id, currentSite?.mainParts?.length]);
+
   // 該当現場に紐づく施工スケジュール・実績を抽出
   const siteEvents = useMemo(() => {
     const allEvts = (events && events.length > 0) ? events : fetchedEvents;
@@ -256,11 +301,18 @@ export const SiteDetailModal: React.FC<SiteDetailModalProps> = ({
     return getSiteLinkedEvents(currentSite, allEvts);
   }, [events, fetchedEvents, currentSite]);
 
-  // 施工スケジュール登録状況・乗り込み日時(JST)から算出される有効ステータス
+  // 工務日報由来の施工ステータスを最優先し、未登録時はスケジュール判定へフォールバック
   const effectiveStatus: SiteStatus = useMemo(() => {
     if (!currentSite) return 'not_started';
+    const hasReportDrivenProgress =
+      constructionProgress &&
+      (constructionProgress.statusSource === 'manual' ||
+        Object.keys(constructionProgress.egProgressMap || {}).length > 0);
+    if (hasReportDrivenProgress && constructionProgress?.derivedSiteStatus) {
+      return constructionProgress.derivedSiteStatus;
+    }
     return deriveSiteStatusFromSchedules(currentSite, siteEvents);
-  }, [currentSite, siteEvents]);
+  }, [currentSite, siteEvents, constructionProgress]);
 
   const effectiveSite: Site | null = useMemo(() => {
     if (!currentSite) return null;
@@ -1596,24 +1648,32 @@ export const SiteDetailModal: React.FC<SiteDetailModalProps> = ({
           </div>
 
           <div className="flex items-center gap-2">
-            {/* ステータスバッジ切り替え */}
-            <select
-              value={effectiveStatus}
-              onChange={(e) => handleUpdateStatus(e.target.value as SiteStatus)}
-              className={`text-xs font-bold px-3 py-1.5 rounded-lg border cursor-pointer ${
+            {/* 施工ステータス表示（工務日報からの自動・手動反映のみ・現場管理画面からは変更不可） */}
+            <div
+              className={`inline-flex items-center gap-1.5 text-xs font-bold px-3 py-1.5 rounded-lg border whitespace-nowrap ${
                 effectiveStatus === 'completed' ? 'bg-emerald-50 text-emerald-700 border-emerald-300' :
                 effectiveStatus === 'in_progress' ? 'bg-blue-50 text-blue-700 border-blue-300' :
                 effectiveStatus === 'scheduled' ? 'bg-amber-50 text-amber-800 border-amber-300' :
                 effectiveStatus === 'on_hold' ? 'bg-rose-50 text-rose-700 border-rose-300' :
                 'bg-slate-100 text-slate-700 border-slate-300'
               }`}
+              title={
+                constructionProgress?.statusSource === 'manual'
+                  ? `工務日報から手動設定（${constructionProgress.statusUpdatedByName || ''} ${constructionProgress.statusWorkDate || ''}）・現場管理画面からは変更不可`
+                  : '工務日報のEG施工進捗から自動反映（現場管理画面からは変更不可）'
+              }
             >
-              <option value="not_started">未着手</option>
-              <option value="scheduled">予定済</option>
-              <option value="in_progress">施工中</option>
-              <option value="completed">全施工完了</option>
-              <option value="on_hold">保留</option>
-            </select>
+              <Lock className="w-3.5 h-3.5 opacity-75 shrink-0" />
+              <span>
+                {effectiveStatus === 'completed' ? '全施工完了' :
+                 effectiveStatus === 'in_progress' ? '施工中' :
+                 effectiveStatus === 'scheduled' ? '予定済' :
+                 effectiveStatus === 'on_hold' ? '保留' : '未着手'}
+              </span>
+              <span className="text-[10px] font-semibold opacity-75 border-l border-current/25 pl-1.5">
+                {constructionProgress?.statusSource === 'manual' ? '日報手動' : '日報連動'}
+              </span>
+            </div>
 
             <button
               onClick={onClose}
@@ -2160,58 +2220,146 @@ export const SiteDetailModal: React.FC<SiteDetailModalProps> = ({
                                 />
                               </div>
 
-                              {/* 施工日 */}
-                              <div className="flex items-center gap-1 bg-indigo-50/60 border border-indigo-200 px-2 py-1 rounded">
-                                <span className="text-[10px] text-indigo-700 font-bold">施工:</span>
-                                <input
-                                  type="date"
-                                  value={normalizeExternalDate(part.constructionDate) || ''}
-                                  onChange={(e) => handleUpdatePart(part.id, { constructionDate: e.target.value })}
-                                  className="text-[11px] bg-transparent border-none p-0 focus:ring-0 cursor-pointer font-bold text-indigo-900"
-                                />
-                              </div>
+                              {/* 施工進捗表示（工務日報からの自動反映・現場管理からは変更不可） */}
+                              {(() => {
+                                const invStatus = deriveInventoryPartStatus(part.inStockDate, part.outStockDate);
+                                const aggEg = constructionProgress?.egProgressMap?.[String(part.id)];
+                                const matchedStep = aggEg
+                                  ? constructionConfig.egSteps.find((s) => s.code === aggEg.latestStepCode)
+                                  : undefined;
+                                const fallbackStepLabel =
+                                  part.status === 'inspected'
+                                    ? '自主検査済'
+                                    : part.status === 'constructed'
+                                    ? '施工完了'
+                                    : '未着手';
+                                const stepLabel =
+                                  matchedStep?.label || aggEg?.latestStepCode || fallbackStepLabel;
+                                const stepColor = matchedStep
+                                  ? getStepBadgeClasses(matchedStep.color)
+                                  : part.status === 'inspected'
+                                  ? 'bg-emerald-100 text-emerald-800 border-emerald-300'
+                                  : part.status === 'constructed'
+                                  ? 'bg-indigo-100 text-indigo-800 border-indigo-300'
+                                  : 'bg-slate-100 text-slate-600 border-slate-200';
+                                const lastDate = aggEg?.lastWorkDate || normalizeExternalDate(part.constructionDate) || '';
+                                const lastWorker = aggEg?.lastWorkerName || part.workerName || '';
+                                const logs = aggEg?.workerLogs || [];
+                                const isHistoryOpen = Boolean(expandedEgHistoryIds[String(part.id)]);
 
-                              {/* 担当者 */}
-                              <div className="flex items-center gap-1 bg-slate-50 border border-slate-200 px-2 py-1 rounded">
-                                <span className="text-[10px] text-slate-500 font-semibold">担当:</span>
-                                <select
-                                  value={part.workerId || ''}
-                                  onChange={(e) => {
-                                    const u = allUsers.find(x => x.id === e.target.value);
-                                    handleUpdatePart(part.id, {
-                                      workerId: e.target.value,
-                                      workerName: u?.name || ''
-                                    });
-                                  }}
-                                  className="text-[11px] bg-transparent border-none p-0 focus:ring-0 cursor-pointer font-medium text-slate-800"
-                                >
-                                  <option value="">未割当</option>
-                                  {allUsers.map(u => (
-                                    <option key={u.id} value={u.id}>{u.name}</option>
-                                  ))}
-                                </select>
-                              </div>
+                                return (
+                                  <>
+                                    {/* 資材入出庫ステータス（在庫DB由来） */}
+                                    <span
+                                      className={`text-[11px] font-bold px-2 py-1 rounded border whitespace-nowrap ${
+                                        invStatus === 'stock_out'
+                                          ? 'bg-blue-50 text-blue-700 border-blue-200'
+                                          : invStatus === 'stock_in'
+                                          ? 'bg-amber-50 text-amber-800 border-amber-200'
+                                          : 'bg-slate-50 text-slate-500 border-slate-200'
+                                      }`}
+                                      title="入庫日・出庫日から自動判定される資材ステータス"
+                                    >
+                                      資材:{' '}
+                                      {invStatus === 'stock_out'
+                                        ? '出庫済'
+                                        : invStatus === 'stock_in'
+                                        ? '入庫済'
+                                        : '入庫待ち'}
+                                    </span>
 
-                              {/* 進捗ステータス */}
-                              <select
-                                value={part.status}
-                                onChange={(e) => handleUpdatePart(part.id, { status: e.target.value as PartStatus })}
-                                className={`text-xs font-bold px-2 py-1 rounded border cursor-pointer ${
-                                  part.status === 'constructed' ? 'bg-indigo-100 text-indigo-800 border-indigo-300' :
-                                  part.status === 'inspected' ? 'bg-emerald-100 text-emerald-800 border-emerald-300' :
-                                  part.status === 'stock_out' ? 'bg-blue-100 text-blue-800 border-blue-300' :
-                                  part.status === 'stock_in' ? 'bg-amber-100 text-amber-800 border-amber-300' :
-                                  'bg-slate-100 text-slate-600 border-slate-200'
-                                }`}
-                              >
-                                <option value="waiting_stock">入庫待ち</option>
-                                <option value="stock_in">入庫済</option>
-                                <option value="stock_out">出庫済</option>
-                                <option value="constructed">施工済</option>
-                                <option value="inspected">自主検査済</option>
-                              </select>
+                                    {/* 施工工程ステータス（工務日報から自動反映・変更不可） */}
+                                    <span
+                                      className={`inline-flex items-center gap-1 text-xs font-bold px-2.5 py-1 rounded border whitespace-nowrap ${stepColor}`}
+                                      title="工務日報から自動反映される施工工程（現場管理画面からは変更不可）"
+                                    >
+                                      <Lock className="w-3 h-3 opacity-70 shrink-0" />
+                                      <span>施工: {stepLabel}</span>
+                                    </span>
+
+                                    {aggEg?.hasRemainingWork && (
+                                      <span
+                                        className="text-[10px] font-bold px-2 py-0.5 rounded bg-rose-100 text-rose-800 border border-rose-200 whitespace-nowrap"
+                                        title={aggEg.remainingNote || '残作業あり'}
+                                      >
+                                        残作業あり
+                                      </span>
+                                    )}
+
+                                    {(lastDate || lastWorker) && (
+                                      <span className="text-[11px] text-slate-600 bg-slate-50 border border-slate-200 px-2 py-1 rounded whitespace-nowrap">
+                                        最終: {lastDate || '-'} {lastWorker ? `(${lastWorker})` : ''}
+                                      </span>
+                                    )}
+
+                                    {logs.length > 0 && (
+                                      <button
+                                        type="button"
+                                        onClick={() =>
+                                          setExpandedEgHistoryIds((prev) => ({
+                                            ...prev,
+                                            [String(part.id)]: !prev[String(part.id)],
+                                          }))
+                                        }
+                                        className={`inline-flex items-center gap-1 text-[11px] font-bold px-2 py-1 rounded border transition-colors cursor-pointer whitespace-nowrap ${
+                                          isHistoryOpen
+                                            ? 'bg-orange-600 text-white border-orange-600'
+                                            : 'bg-orange-50 text-orange-800 border-orange-200 hover:bg-orange-100'
+                                        }`}
+                                      >
+                                        <History className="w-3 h-3" />
+                                        施工履歴 ({logs.length})
+                                      </button>
+                                    )}
+                                  </>
+                                );
+                              })()}
                             </div>
                           </div>
+
+                          {/* 工務日報によるEG別・担当者別施工履歴（展開時） */}
+                          {expandedEgHistoryIds[String(part.id)] &&
+                            (constructionProgress?.egProgressMap?.[String(part.id)]?.workerLogs?.length || 0) > 0 && (
+                              <div className="mt-2 pt-2 border-t border-orange-100 bg-orange-50/40 rounded-lg px-3 py-2 space-y-1.5">
+                                <div className="text-[11px] font-bold text-orange-900 flex items-center gap-1.5">
+                                  <HardHat className="w-3.5 h-3.5 text-orange-600" />
+                                  工務日報 施工履歴（担当者別・新しい順）
+                                </div>
+                                <div className="space-y-1">
+                                  {constructionProgress!.egProgressMap[String(part.id)].workerLogs.map((log, lIdx) => {
+                                    const logStep = constructionConfig.egSteps.find((s) => s.code === log.stepCode);
+                                    return (
+                                      <div
+                                        key={`${log.reportId || 'log'}-${lIdx}`}
+                                        className="flex flex-wrap items-center justify-between gap-2 bg-white px-2.5 py-1.5 rounded border border-orange-100 text-[11px]"
+                                      >
+                                        <div className="flex flex-wrap items-center gap-2">
+                                          <span className="font-mono font-bold text-slate-700">{log.workDate}</span>
+                                          <span className="font-bold text-slate-900">{log.workerName}</span>
+                                          <span
+                                            className={`font-bold px-1.5 py-0.5 rounded border ${
+                                              logStep
+                                                ? getStepBadgeClasses(logStep.color)
+                                                : 'bg-slate-100 text-slate-800 border-slate-200'
+                                            }`}
+                                          >
+                                            {logStep?.label || log.stepCode}
+                                          </span>
+                                          {log.hasRemainingWork && (
+                                            <span className="text-[10px] font-bold px-1.5 py-0.5 rounded bg-rose-50 text-rose-700 border border-rose-200">
+                                              残作業あり
+                                            </span>
+                                          )}
+                                        </div>
+                                        {log.remainingNote && (
+                                          <span className="text-slate-600">{log.remainingNote}</span>
+                                        )}
+                                      </div>
+                                    );
+                                  })}
+                                </div>
+                              </div>
+                            )}
 
                           {/* 該当建具の付属部品（トグル展開時のみ真下に表示） */}
                           {attachedSubGroup && isAttachedExpanded && (

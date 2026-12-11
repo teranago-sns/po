@@ -4,10 +4,10 @@
  * その日の何番目のバージョンかを示すデイリー番号 (#1, #2, ...) を更新してください。
  */
 export const APP_VERSION = {
-  version: '2026.12.10.6',
-  date: '2026-12-10',
-  releaseNumber: 6,
+  version: '2026.12.11.2',
+  date: '2026-12-11',
+  releaseNumber: 2,
   timeZone: 'Asia/Tokyo (JST)',
-  display: 'v2026.12.10 #6 (JST)',
-  description: 'スリム予定取得時の参加者・作成者・閲覧許可ユーザー（viewers）の最新ユーザー情報・アバター補完を完全対応'
+  display: 'v2026.12.11 #2 (JST)',
+  description: '点検予定管理のExcel作業No読み込み強化（結合ヘッダー・表記ゆれ・表示値救済対応・事前プレビュー警告）および既存配置を保持したままの「作業No一括差し替え（照合更新）」機能を追加'
 } as const;

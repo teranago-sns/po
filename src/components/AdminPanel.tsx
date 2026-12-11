@@ -5,6 +5,7 @@ import { getAvatarUrl, handleAvatarError, SILHOUETTE_SVG, optimizeAvatarFile } f
 import { API_BASE_URL } from '../config/api';
 import { MaintenanceOfficeConfigAdmin } from './admin/MaintenanceOfficeConfigAdmin';
 import { DrivingLogOfficeConfigAdmin } from './admin/DrivingLogOfficeConfigAdmin';
+import { ConstructionReportConfigAdmin } from './admin/ConstructionReportConfigAdmin';
 import { SingleMemberSelect } from './admin/SingleMemberSelect';
 import { BulkMenuVisibilityAdmin } from './admin/BulkMenuVisibilityAdmin';
 import { NotificationTemplatesAdmin } from './admin/NotificationTemplatesAdmin';
@@ -65,7 +66,8 @@ import {
   EyeOff,
   ListChecks,
   ClipboardCheck,
-  Award
+  Award,
+  HardHat
 } from 'lucide-react';
 import { InspectionCheckItemMasterModal } from './inspection/InspectionCheckItemMasterModal';
 import { SelfInspectionConfigPanel } from './AdminPanel/SelfInspectionConfigPanel';
@@ -171,7 +173,7 @@ export function AdminPanel({
   onUpdateItemMaster,
   onDeleteItemMaster,
 }: AdminPanelProps) {
-  const [activeSubTab, setActiveSubTab] = useState<'users' | 'offices' | 'maintenance_report' | 'driving_log_report' | 'self_inspection_report' | 'inspection_items' | 'notification_templates' | 'personal_mail' | 'divisions' | 'positions' | 'items' | 'approval_flows' | 'stamps' | 'logs' | 'system' | 'workflows_cleanup'>('users');
+  const [activeSubTab, setActiveSubTab] = useState<'users' | 'offices' | 'maintenance_report' | 'construction_report' | 'driving_log_report' | 'self_inspection_report' | 'inspection_items' | 'notification_templates' | 'personal_mail' | 'divisions' | 'positions' | 'items' | 'approval_flows' | 'stamps' | 'logs' | 'system' | 'workflows_cleanup'>('users');
   const [isInspectionMasterOpen, setIsInspectionMasterOpen] = useState(false);
   const [confirmModal, setConfirmModal] = useState<ConfirmModalState>({ isOpen: false, title: '', message: '' });
   const [searchQuery, setSearchQuery] = useState('');
@@ -2290,6 +2292,18 @@ export function AdminPanel({
             保守日報様式（拠点別）
           </button>
           <button
+            onClick={() => setActiveSubTab('construction_report')}
+            className={`px-3.5 py-2 text-xs font-bold rounded-xl flex items-center gap-1.5 transition-all cursor-pointer whitespace-nowrap ${
+              activeSubTab === 'construction_report'
+                ? 'bg-amber-600 text-white shadow-sm'
+                : 'text-slate-600 hover:text-amber-800 hover:bg-amber-50'
+            }`}
+            title="工務日報のEG施工工程ステップおよび入力項目マスターをカスタマイズします"
+          >
+            <HardHat className="w-3.5 h-3.5" />
+            工務日報・EG工程マスター
+          </button>
+          <button
             onClick={() => setActiveSubTab('driving_log_report')}
             className={`px-3.5 py-2 text-xs font-bold rounded-xl flex items-center gap-1.5 transition-all cursor-pointer ${
               activeSubTab === 'driving_log_report'
@@ -3386,6 +3400,11 @@ export function AdminPanel({
       {/* SUB TAB: MAINTENANCE REPORT OFFICE CONFIGS */}
       {activeSubTab === 'maintenance_report' && (
         <MaintenanceOfficeConfigAdmin offices={offices} />
+      )}
+
+      {/* SUB TAB: CONSTRUCTION REPORT & EG STEP MASTER CONFIG */}
+      {activeSubTab === 'construction_report' && (
+        <ConstructionReportConfigAdmin currentUserName={currentUser?.name} />
       )}
 
       {/* SUB TAB: DRIVING LOG OFFICE CONFIGS */}
