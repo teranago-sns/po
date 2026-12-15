@@ -4,10 +4,10 @@
  * その日の何番目のバージョンかを示すデイリー番号 (#1, #2, ...) を更新してください。
  */
 export const APP_VERSION = {
-  version: '2026.12.15.3',
+  version: '2026.12.15.5',
   date: '2026-12-15',
-  releaseNumber: 3,
+  releaseNumber: 5,
   timeZone: 'Asia/Tokyo (JST)',
-  display: 'v2026.12.15 #3 (JST)',
-  description: '点検予定の確定済み更新時（作業No差し替え・日付/時間/担当者変更）に生PUTがdescription(JSON)を空上書きして参加メンバー・メモが消失しカレンダーで迷子になる不具合を修正し、迷子予定の自動検知・一括修復機能を追加'
+  display: 'v2026.12.15 #5 (JST)',
+  description: '個人メールに「自動重要メールルール（★自動付与・個人専用・除外ルール優先）」と、定期チェック連動で重要メール新着時のみ「差出人＋件名」をWeb Push通知する機能を追加'
 } as const;

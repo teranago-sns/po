@@ -264,6 +264,8 @@ export interface PersonalMailAutoCheckPreferences {
   intervalMinutes: PersonalMailAutoCheckInterval;
   /** 新着メール到着時に画面右下へトースト通知を表示するか（初期値 false: OFF） */
   showToastOnNewMail: boolean;
+  /** 自動重要ルールに一致した新着メール（★）のみ Web Push 通知を送るか（初期値 false: OFF・定期チェック連動） */
+  pushOnImportantMail: boolean;
 }
 
 /** 自動除外ルールの適用スコープ（全社 / 拠点 / 個人） */
@@ -328,5 +330,25 @@ export interface PersonalMailMyExcludeRulesResponse {
   /** バックエンド未反映(404)時に端末ローカルフォールバック中か */
   isLocalFallback?: boolean;
 }
+
+/** 個人用の自動重要メールルール（自動除外より優先して★を付与） */
+export interface PersonalMailImportantRule {
+  id: string;
+  name: string;
+  conditions: MailExcludeRuleConditions;
+  matchMode: MailExcludeRuleMatchMode;
+  isEnabled: boolean;
+  createdAt?: string;
+  updatedAt?: string;
+}
+
+/** 個人用自動重要メールルールの作成・編集ドラフト */
+export interface PersonalMailImportantRuleDraft {
+  name: string;
+  conditions: MailExcludeRuleConditions;
+  matchMode: MailExcludeRuleMatchMode;
+  isEnabled: boolean;
+}
+
 
 

@@ -13,6 +13,7 @@ import {
 } from 'lucide-react';
 import { User, CalendarMemberGroup, EventType, OfficeMaster, DivisionMaster } from '../types';
 import { doesUserMatchOffice, doesUserMatchDivision } from '../utils/masterResolver';
+import { sortUsersByDivision } from '../utils/userSort';
 
 export interface MobileTeamSettingsModalProps {
   isOpen: boolean;
@@ -65,13 +66,18 @@ export const MobileTeamSettingsModal: React.FC<MobileTeamSettingsModalProps> = (
   // 現在選択中のマイグループオブジェクト
   const activeGroup = !isOrgMode ? memberGroups.find(g => g.id === selectedGroupId) : null;
 
+  const isAllDiv = !selectedDivision || selectedDivision === '全部署' || selectedDivision === 'すべて' || selectedDivision === 'all';
+
   // 所属（拠点・部署マスターID照合）での対象ユーザー名プレビュー
   const orgMatchingUsers = isOrgMode
-    ? allUsers.filter(u => {
-        const matchOffice = !selectedOffice || selectedOffice === '全社' || selectedOffice === '全拠点' || doesUserMatchOffice(u, selectedOffice, offices);
-        const matchDiv = !selectedDivision || selectedDivision === '全部署' || doesUserMatchDivision(u, selectedDivision, divisions);
-        return matchOffice && matchDiv;
-      })
+    ? (() => {
+        const matched = allUsers.filter(u => {
+          const matchOffice = !selectedOffice || selectedOffice === '全社' || selectedOffice === '全拠点' || doesUserMatchOffice(u, selectedOffice, offices);
+          const matchDiv = isAllDiv || doesUserMatchDivision(u, selectedDivision, divisions);
+          return matchOffice && matchDiv;
+        });
+        return isAllDiv ? sortUsersByDivision(matched, divisions) : matched;
+      })()
     : [];
 
   return (
@@ -180,11 +186,12 @@ export const MobileTeamSettingsModal: React.FC<MobileTeamSettingsModalProps> = (
               <div>
                 <label className="text-[11px] font-bold text-slate-600 mb-1 block">部署（部門）</label>
                 <select
-                  value={selectedDivision}
+                  value={isAllDiv ? '全部署' : selectedDivision}
                   onChange={e => onSelectDivision(e.target.value)}
                   className="w-full bg-white border border-slate-300 rounded-lg px-3 py-2 text-xs font-bold text-slate-800 focus:outline-none focus:ring-2 focus:ring-indigo-500 shadow-2xs cursor-pointer"
                 >
-                  {divisionNames.filter(d => d !== '全部署').map(d => (
+                  <option value="全部署">すべて</option>
+                  {divisionNames.filter(d => d !== '全部署' && d !== 'すべて').map(d => (
                     <option key={d} value={d}>{d}</option>
                   ))}
                 </select>

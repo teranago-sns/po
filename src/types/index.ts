@@ -1,4 +1,5 @@
 import type { AppQueryParams } from '../utils/urlParams';
+import type { PersonalMailImportantRule } from './personalMail';
 
 export interface CategoryEmailNotificationOption {
   pc: boolean;      // PCメール (email) 送信
@@ -141,6 +142,7 @@ export interface UserPreferences {
   colorTheme?: string;               // 選択カラーテーマ (soft, sage, terracotta等)
   fontSize?: 'small' | 'standard' | 'medium' | 'large'; // 選択フォントサイズ (小/標準/中/大)
   notificationWindowSize?: 'small' | 'medium' | 'large'; // 通知ウィンドウの大きさ (小/中/大)
+  personalMailImportantRules?: PersonalMailImportantRule[]; // 個人メール自動重要ルール（★自動付与・個人専用）
   [key: string]: any;
 }
 

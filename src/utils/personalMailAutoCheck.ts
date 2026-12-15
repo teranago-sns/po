@@ -16,6 +16,7 @@ import {
   LocalPersonalMailRecord,
   PersonalMailFlagItem,
   PersonalMailHeaderPayload,
+  PersonalMailImportantRule,
 } from '../types/personalMail';
 import { loadLocalMails, mergeSyncedHeaders } from './personalMailDb';
 import {
@@ -23,6 +24,12 @@ import {
   findMatchingExcludeRule,
   getEffectiveExcludeRules,
 } from './personalMailExcludeRules';
+import {
+  extractMailSenderDisplay,
+  findMatchingImportantRule,
+  getEffectiveImportantRules,
+  resolvePersonalImportantRules,
+} from './personalMailImportantRules';
 
 const CROSS_TAB_LOCK_PREFIX = 'teranago_mail_autocheck_lock_v1_';
 const CROSS_TAB_LAST_SYNC_PREFIX = 'teranago_mail_autocheck_last_v1_';
@@ -139,12 +146,21 @@ function releaseCrossTabLock(userId: string, accountId: string): void {
   }
 }
 
+export interface ImportantNewMailSummary {
+  uidl: string;
+  from: string;
+  subject: string;
+  ruleName?: string;
+}
+
 export interface BackgroundMailCheckResult {
   status: 'ok' | 'skipped' | 'error';
   userId: string;
   accountId: string;
   totalNewCount: number;
   autoExcludedCount: number;
+  autoImportantCount: number;
+  importantNewMails: ImportantNewMailSummary[];
   notifiableNewCount: number;
   latestSubject?: string;
   latestFrom?: string;
@@ -158,20 +174,23 @@ export interface BackgroundMailCheckResult {
 
 /**
  * バックグラウンドで1回だけ新着メールヘッダーを確認し、
- * フラグ同期・自動除外ルール評価・IndexedDB更新・他コンポーネント通知を実行する。
+ * フラグ同期・自動重要ルール（優先）・自動除外ルール評価・IndexedDB更新・他コンポーネント通知を実行する。
  */
 export async function runBackgroundPersonalMailCheck(params: {
   userId: string;
   accountId: string;
   intervalMs: number;
+  importantRules?: PersonalMailImportantRule[] | null;
 }): Promise<BackgroundMailCheckResult> {
-  const { userId, accountId, intervalMs } = params;
+  const { userId, accountId, intervalMs, importantRules } = params;
   const baseSkipped: BackgroundMailCheckResult = {
     status: 'skipped',
     userId,
     accountId,
     totalNewCount: 0,
     autoExcludedCount: 0,
+    autoImportantCount: 0,
+    importantNewMails: [],
     notifiableNewCount: 0,
     unreadCount: 0,
   };
@@ -266,9 +285,14 @@ export async function runBackgroundPersonalMailCheck(params: {
       excludeRes.orgRules,
       excludeRes.disabledOrgRuleIds
     );
+    const effectiveImportantRules = getEffectiveImportantRules(
+      resolvePersonalImportantRules(userId, importantRules)
+    );
 
-    // 新着メールのみ自動除外ルールを評価（未読のまま除外タブへ移動）
+    // 新着メールのみ評価（優先順位: 自動重要ルール★ ＞ 自動除外ルール）
     const autoExcludedFlags: PersonalMailFlagItem[] = [];
+    const autoImportantFlags: PersonalMailFlagItem[] = [];
+    const importantNewMails: ImportantNewMailSummary[] = [];
     const notifiableHeaders: PersonalMailHeaderPayload[] = [];
 
     for (const h of newHeaders) {
@@ -277,8 +301,33 @@ export async function runBackgroundPersonalMailCheck(params: {
       const isAlreadyKnown = existingUidlSet.has(uidl);
       const existingServerFlag = serverFlagsMap.get(uidl);
 
-      if (!isAlreadyKnown && !existingServerFlag && effectiveRules.length > 0) {
-        if (findMatchingExcludeRule(h, effectiveRules)) {
+      if (!isAlreadyKnown && !existingServerFlag) {
+        // 1. 自動重要ルール（★）を最優先で評価（自動除外より優先）
+        const matchedImportant =
+          effectiveImportantRules.length > 0
+            ? findMatchingImportantRule(h, effectiveImportantRules)
+            : null;
+        if (matchedImportant) {
+          const flagItem: PersonalMailFlagItem = {
+            uidl,
+            isRead: false,
+            isStarred: true,
+            isExcluded: false,
+          };
+          serverFlagsMap.set(uidl, flagItem);
+          autoImportantFlags.push(flagItem);
+          importantNewMails.push({
+            uidl,
+            from: extractMailSenderDisplay(h),
+            subject: (h.subject || '').trim() || '(件名なし)',
+            ruleName: matchedImportant.name,
+          });
+          notifiableHeaders.push(h);
+          continue;
+        }
+
+        // 2. 自動重要に一致しなかった場合のみ自動除外ルールを評価（未読のまま除外タブへ移動）
+        if (effectiveRules.length > 0 && findMatchingExcludeRule(h, effectiveRules)) {
           const flagItem: PersonalMailFlagItem = {
             uidl,
             isRead: false,
@@ -293,6 +342,8 @@ export async function runBackgroundPersonalMailCheck(params: {
 
       if (!isAlreadyKnown && !existingServerFlag?.isExcluded && !existingServerFlag?.isRead) {
         notifiableHeaders.push(h);
+        // 別端末で既に★付与済みだが未読の新着も重要通知対象にする場合はここには含めず、
+        // ルール一致新着のみを importantNewMails に含める（誤爆・二重通知防止）
       }
     }
 
@@ -306,11 +357,12 @@ export async function runBackgroundPersonalMailCheck(params: {
       serverFlagsMap
     );
 
-    // 自動除外されたフラグをサーバーへ同期（500件単位）
-    if (flagsApiAvailable && autoExcludedFlags.length > 0) {
+    // 自動重要・自動除外されたフラグをサーバーへ同期（500件単位）
+    const flagsToPush = [...autoImportantFlags, ...autoExcludedFlags];
+    if (flagsApiAvailable && flagsToPush.length > 0) {
       try {
-        for (let i = 0; i < autoExcludedFlags.length; i += 500) {
-          const chunk = autoExcludedFlags.slice(i, i + 500);
+        for (let i = 0; i < flagsToPush.length; i += 500) {
+          const chunk = flagsToPush.slice(i, i + 500);
           await fetch(`${API_BASE_URL}/personal-mail/me/flags`, {
             method: 'PUT',
             headers: { 'Content-Type': 'application/json' },
@@ -341,15 +393,11 @@ export async function runBackgroundPersonalMailCheck(params: {
       accountId,
       totalNewCount: newHeaders.length,
       autoExcludedCount: autoExcludedFlags.length,
+      autoImportantCount: autoImportantFlags.length,
+      importantNewMails,
       notifiableNewCount: notifiableHeaders.length,
       latestSubject: latestNotifiable?.subject || undefined,
-      latestFrom:
-        latestNotifiable?.fromText ||
-        (Array.isArray(latestNotifiable?.from)
-          ? latestNotifiable.from[0]?.name || latestNotifiable.from[0]?.address
-          : typeof latestNotifiable?.from === 'string'
-          ? latestNotifiable.from
-          : undefined),
+      latestFrom: latestNotifiable ? extractMailSenderDisplay(latestNotifiable) : undefined,
       unreadCount,
       syncedAt,
       serverTotalCount,

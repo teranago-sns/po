@@ -595,6 +595,67 @@ export async function bulkExcludeLocalMails(
   return { updatedRecords, allMails: nextList };
 }
 
+/**
+ * 複数UIDLのメールを一括で「重要（isStarred = true）」に設定する
+ * ※ 自動重要は除外より優先するため isHiddenLocally も false へ戻す（既読状態 isRead は維持）
+ */
+export async function bulkStarLocalMails(
+  userId: string,
+  accountId: string,
+  targetUidls: string[]
+): Promise<{ updatedRecords: LocalPersonalMailRecord[]; allMails: LocalPersonalMailRecord[] }> {
+  const uid = String(userId);
+  const accId = String(accountId);
+  const existing = await loadLocalMails(uid, accId);
+  if (existing.length === 0 || targetUidls.length === 0) {
+    return { updatedRecords: [], allMails: existing };
+  }
+
+  const targetSet = new Set(targetUidls.map(String));
+  const updatedRecords: LocalPersonalMailRecord[] = [];
+  const nextList = existing.map((rec) => {
+    if (targetSet.has(rec.uidl) && (!rec.isStarred || rec.isHiddenLocally)) {
+      const next: LocalPersonalMailRecord = {
+        ...rec,
+        isStarred: true,
+        isHiddenLocally: false,
+      };
+      updatedRecords.push(next);
+      return next;
+    }
+    return rec;
+  });
+
+  if (updatedRecords.length > 0 && isIndexedDbSupported()) {
+    try {
+      const db = await openMailDb();
+      await new Promise<void>((resolve, reject) => {
+        const tx = db.transaction(STORE_MESSAGES, 'readwrite');
+        const store = tx.objectStore(STORE_MESSAGES);
+        for (const rec of updatedRecords) {
+          store.put(rec);
+        }
+        tx.oncomplete = () => {
+          db.close();
+          resolve();
+        };
+        tx.onerror = () => {
+          db.close();
+          reject(tx.error);
+        };
+        tx.onabort = () => {
+          db.close();
+          resolve();
+        };
+      });
+    } catch (err) {
+      console.warn('[PersonalMailDB] bulkStarLocalMails failed:', err);
+    }
+  }
+
+  return { updatedRecords, allMails: nextList };
+}
+
 /** サーバーから取得した既読・スター・除外フラグをローカル保存メールへ一括反映 */
 export async function applyServerMailFlags(
   userId: string,
@@ -872,11 +933,12 @@ export function saveMailSendPreferences(
   }
 }
 
-/** 定期チェック・新着トースト通知設定をローカルストレージから取得（初期値: 両方 OFF） */
+/** 定期チェック・新着トースト・重要メールWeb Push設定をローカルストレージから取得（初期値: すべて OFF） */
 export function loadMailAutoCheckPreferences(userId: string): PersonalMailAutoCheckPreferences {
   const defaults: PersonalMailAutoCheckPreferences = {
     intervalMinutes: 0,
     showToastOnNewMail: false,
+    pushOnImportantMail: false,
   };
   if (typeof window === 'undefined' || !userId) return defaults;
   try {
@@ -886,13 +948,14 @@ export function loadMailAutoCheckPreferences(userId: string): PersonalMailAutoCh
     return {
       intervalMinutes: parsed?.intervalMinutes === 5 ? 5 : 0,
       showToastOnNewMail: Boolean(parsed?.showToastOnNewMail),
+      pushOnImportantMail: Boolean(parsed?.pushOnImportantMail),
     };
   } catch {
     return defaults;
   }
 }
 
-/** 定期チェック・新着トースト通知設定をローカルストレージへ保存し全画面へ通知 */
+/** 定期チェック・新着トースト・重要メールWeb Push設定をローカルストレージへ保存し全画面へ通知 */
 export function saveMailAutoCheckPreferences(
   userId: string,
   prefs: PersonalMailAutoCheckPreferences
@@ -901,6 +964,7 @@ export function saveMailAutoCheckPreferences(
   const normalized: PersonalMailAutoCheckPreferences = {
     intervalMinutes: prefs.intervalMinutes === 5 ? 5 : 0,
     showToastOnNewMail: Boolean(prefs.showToastOnNewMail),
+    pushOnImportantMail: Boolean(prefs.pushOnImportantMail),
   };
   try {
     window.localStorage.setItem(

@@ -12,6 +12,7 @@ import {
 import { User, CalendarMemberGroup, EventType, OfficeMaster, DivisionMaster } from '../types';
 import { doesUserMatchOffice, doesUserMatchDivision, getUserOfficeName, getUserDivisionName } from '../utils/masterResolver';
 import { getAvatarUrl, handleAvatarError } from '../utils/avatar';
+import { sortUsersByDivision } from '../utils/userSort';
 
 export interface PersonalMemberSettingsModalProps {
   isOpen: boolean;
@@ -68,20 +69,24 @@ export const PersonalMemberSettingsModal: React.FC<PersonalMemberSettingsModalPr
   // 現在選択中のマイグループオブジェクト
   const activeGroup = !isOrgMode ? memberGroups.find(g => g.id === selectedGroupId) : null;
 
+  const isAllDiv = !selectedDivision || selectedDivision === '全部署' || selectedDivision === 'すべて' || selectedDivision === 'all';
+
   // 所属（拠点・部署マスターID照合）での対象ユーザー一覧
   const orgMatchingUsers = isOrgMode
-    ? allUsers.filter(u => {
-        const matchOffice =
-          !selectedOffice ||
-          selectedOffice === '全社' ||
-          selectedOffice === '全拠点' ||
-          doesUserMatchOffice(u, selectedOffice, offices);
-        const matchDiv =
-          !selectedDivision ||
-          selectedDivision === '全部署' ||
-          doesUserMatchDivision(u, selectedDivision, divisions);
-        return matchOffice && matchDiv;
-      })
+    ? (() => {
+        const matched = allUsers.filter(u => {
+          const matchOffice =
+            !selectedOffice ||
+            selectedOffice === '全社' ||
+            selectedOffice === '全拠点' ||
+            doesUserMatchOffice(u, selectedOffice, offices);
+          const matchDiv =
+            isAllDiv ||
+            doesUserMatchDivision(u, selectedDivision, divisions);
+          return matchOffice && matchDiv;
+        });
+        return isAllDiv ? sortUsersByDivision(matched, divisions) : matched;
+      })()
     : [];
 
   // マイグループ選択時の対象ユーザー一覧
@@ -199,11 +204,12 @@ export const PersonalMemberSettingsModal: React.FC<PersonalMemberSettingsModalPr
               <div>
                 <label className="text-[11px] font-bold text-slate-600 mb-1 block">部署（部門）</label>
                 <select
-                  value={selectedDivision}
+                  value={isAllDiv ? '全部署' : selectedDivision}
                   onChange={e => onSelectDivision(e.target.value)}
                   className="w-full bg-white border border-slate-300 rounded-lg px-3 py-2 text-xs font-bold text-slate-800 focus:outline-none focus:ring-2 focus:ring-amber-500 shadow-2xs cursor-pointer"
                 >
-                  {divisionNames.filter(d => d !== '全部署').map(d => (
+                  <option value="全部署">すべて</option>
+                  {divisionNames.filter(d => d !== '全部署' && d !== 'すべて').map(d => (
                     <option key={d} value={d}>{d}</option>
                   ))}
                 </select>
@@ -224,11 +230,15 @@ export const PersonalMemberSettingsModal: React.FC<PersonalMemberSettingsModalPr
                       onChange={e => onSelectUserId(e.target.value)}
                       className="w-full bg-white border border-slate-300 rounded-lg px-3 py-2 text-xs font-bold text-slate-800 focus:outline-none focus:ring-2 focus:ring-amber-500 shadow-2xs cursor-pointer mb-2"
                     >
-                      {candidateUsers.map(u => (
-                        <option key={u.id} value={u.id}>
-                          👤 {u.name}{u.position ? ` (${u.position})` : ''}
-                        </option>
-                      ))}
+                      {candidateUsers.map(u => {
+                        const divLabel = isAllDiv ? getUserDivisionName(u, divisions) : '';
+                        const suffix = [divLabel, u.position].filter(Boolean).join(' / ');
+                        return (
+                          <option key={u.id} value={u.id}>
+                            👤 {u.name}{suffix ? ` (${suffix})` : ''}
+                          </option>
+                        );
+                      })}
                     </select>
 
                     {/* タップで素早く選べるメンバー一覧 */}
@@ -261,9 +271,12 @@ export const PersonalMemberSettingsModal: React.FC<PersonalMemberSettingsModalPr
                               />
                               <div className="min-w-0">
                                 <div className="font-bold text-xs text-slate-900 truncate">{u.name}</div>
-                                {u.position && (
-                                  <div className="text-[10px] text-slate-500 truncate">{u.position}</div>
-                                )}
+                                {(() => {
+                                  const sub = [isAllDiv ? getUserDivisionName(u, divisions) : '', u.position].filter(Boolean).join(' / ');
+                                  return sub ? (
+                                    <div className="text-[10px] text-slate-500 truncate">{sub}</div>
+                                  ) : null;
+                                })()}
                               </div>
                             </div>
                             {isSelected && (

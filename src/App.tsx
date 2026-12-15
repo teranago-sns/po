@@ -54,6 +54,11 @@ import {
   getCrossTabLastSyncStorageKey,
   runBackgroundPersonalMailCheck,
 } from './utils/personalMailAutoCheck';
+import {
+  filterUnpushedImportantItems,
+  markImportantUidlsAsPushed,
+  resolvePersonalImportantRules,
+} from './utils/personalMailImportantRules';
 import { Post, CalendarEvent, WorkflowApplication, User, OfficeMaster, DivisionMaster, PositionMaster, BoardTopic, ChatRoom, ApprovalFlowRule, ApprovalStepConfig, ItemMaster, ApplicationStatus, DailyReport, Memo, SafetyConfirmationEvent, SafetyConfirmationResponse } from './types';
 import { 
   syncUserReadStatusesFromServer, 
@@ -1269,14 +1274,27 @@ export default function App() {
   const [mailAutoCheckPrefs, setMailAutoCheckPrefs] = useState<PersonalMailAutoCheckPreferences>({
     intervalMinutes: 0,
     showToastOnNewMail: false,
+    pushOnImportantMail: false,
   });
   const [newMailToast, setNewMailToast] = useState<{
     count: number;
+    importantCount: number;
     subject?: string;
     from?: string;
     autoExcludedCount: number;
   } | null>(null);
   const newMailToastTimerRef = useRef<number | null>(null);
+  const importantMailRulesRef = useRef(userState?.preferences?.personalMailImportantRules);
+
+  useEffect(() => {
+    importantMailRulesRef.current = userState?.preferences?.personalMailImportantRules;
+    if (isAuthenticated && userState?.id && !impersonatorAdmin) {
+      resolvePersonalImportantRules(
+        String(userState.id),
+        userState.preferences?.personalMailImportantRules
+      );
+    }
+  }, [isAuthenticated, userState?.id, userState?.preferences?.personalMailImportantRules, impersonatorAdmin]);
 
   useEffect(() => {
     return () => {
@@ -1289,7 +1307,11 @@ export default function App() {
   // 定期チェック設定の読み込みおよび他タブ・設定モーダルからの即時同期
   useEffect(() => {
     if (!isAuthenticated || !userState?.id || impersonatorAdmin) {
-      setMailAutoCheckPrefs({ intervalMinutes: 0, showToastOnNewMail: false });
+      setMailAutoCheckPrefs({
+        intervalMinutes: 0,
+        showToastOnNewMail: false,
+        pushOnImportantMail: false,
+      });
       setNewMailToast(null);
       return;
     }
@@ -1421,6 +1443,7 @@ export default function App() {
         userId: uid,
         accountId: accId,
         intervalMs: getEffectiveIntervalMs(),
+        importantRules: importantMailRulesRef.current,
       });
       if (cancelled) return;
 
@@ -1433,11 +1456,42 @@ export default function App() {
         consecutiveErrors = 0;
         setPersonalMailUnreadCount(result.unreadCount);
 
+        // 自動重要ルールに一致した新着メール（★）のみ Web Push 通知を送信（差出人＋件名・重複防止付き）
+        if (result.importantNewMails.length > 0 && mailAutoCheckPrefs.pushOnImportantMail) {
+          const unpushed = filterUnpushedImportantItems(uid, accId, result.importantNewMails);
+          if (unpushed.length > 0) {
+            markImportantUidlsAsPushed(
+              uid,
+              accId,
+              unpushed.map((m) => m.uidl)
+            );
+            const latestImp = unpushed[0];
+            const pushTitle =
+              unpushed.length === 1
+                ? '★ 重要メール着信'
+                : `★ 重要メール着信 (${unpushed.length}件)`;
+            const pushBody =
+              unpushed.length === 1
+                ? `${latestImp.from}\n${latestImp.subject}`
+                : `${latestImp.from}\n${latestImp.subject}（他 ${unpushed.length - 1}件）`;
+            triggerPushNotification({
+              targetUserId: uid,
+              title: pushTitle,
+              body: pushBody,
+              url: '?tab=mail',
+              tag: `personal-mail-important-${latestImp.uidl}`,
+              renotify: true,
+              requireInteraction: true,
+            });
+          }
+        }
+
         if (result.notifiableNewCount > 0 && mailAutoCheckPrefs.showToastOnNewMail) {
           setNewMailToast({
             count: result.notifiableNewCount,
-            subject: result.latestSubject,
-            from: result.latestFrom,
+            importantCount: result.autoImportantCount,
+            subject: result.importantNewMails[0]?.subject || result.latestSubject,
+            from: result.importantNewMails[0]?.from || result.latestFrom,
             autoExcludedCount: result.autoExcludedCount,
           });
           if (newMailToastTimerRef.current !== null) {
@@ -1485,6 +1539,7 @@ export default function App() {
     impersonatorAdmin,
     mailAutoCheckPrefs.intervalMinutes,
     mailAutoCheckPrefs.showToastOnNewMail,
+    mailAutoCheckPrefs.pushOnImportantMail,
   ]);
 
   // サイドバー用の未読バッジ集計（既読データ同期完了後に確定表示し、現在開いている自動既読対象タブの1フレーム点滅を防止）
@@ -5474,6 +5529,7 @@ export default function App() {
               account={personalMailAccount}
               impersonatorAdmin={impersonatorAdmin}
               onAddEvent={handleAddEvent}
+              onUpdateUser={handleUpdateUser}
               onUnreadCountChange={setPersonalMailUnreadCount}
             />
           )}
@@ -5762,9 +5818,16 @@ export default function App() {
             </div>
             <div className="min-w-0 flex-1">
               <div className="flex items-center justify-between gap-2">
-                <span className="text-xs font-bold text-slate-900">
-                  新着メールが {newMailToast.count}件 届きました
-                </span>
+                <div className="flex items-center gap-1.5 flex-wrap">
+                  <span className="text-xs font-bold text-slate-900">
+                    新着メールが {newMailToast.count}件 届きました
+                  </span>
+                  {newMailToast.importantCount > 0 && (
+                    <span className="px-1.5 py-0.5 rounded-full text-[10px] font-bold bg-amber-100 text-amber-800 border border-amber-200 whitespace-nowrap">
+                      ★重要 {newMailToast.importantCount}件
+                    </span>
+                  )}
+                </div>
                 <button
                   type="button"
                   onClick={() => setNewMailToast(null)}

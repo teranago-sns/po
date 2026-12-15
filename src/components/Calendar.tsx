@@ -39,6 +39,13 @@ import {
   getUserOfficeName,
   getUserDivisionName,
 } from '../utils/masterResolver';
+import { sortUsersByDivision } from '../utils/userSort';
+
+const isAllDivisionValue = (v?: string | null): boolean =>
+  !v || v === '全部署' || v === 'すべて' || v === 'all';
+
+const formatDivisionDisplay = (v?: string | null): string =>
+  isAllDivisionValue(v) ? 'すべて' : (v as string);
 
 interface CalendarProps {
   events: CalendarEvent[];
@@ -374,10 +381,16 @@ export function Calendar({
   });
 
   const [selectedDivision, setSelectedDivision] = useState<string>(() => {
-    if (initialDivision) return resolveDivisionName(initialDivision, divisions) || initialDivision;
+    if (initialDivision) {
+      if (isAllDivisionValue(initialDivision)) return '全部署';
+      return resolveDivisionName(initialDivision, divisions) || initialDivision;
+    }
     const presetInfo = getInitialPresetInfo(currentUser, { initialOffice, initialDivision, initialMode, initialView, initialTypeFilter });
-    if (presetInfo?.preset && presetInfo.preset.mode === 'team' && presetInfo.groupId === 'org' && (presetInfo.preset.divisionId || presetInfo.preset.division)) {
-      return resolveDivisionName(presetInfo.preset.divisionId || presetInfo.preset.division, divisions) || presetInfo.preset.division || '全部署';
+    if (presetInfo?.preset && presetInfo.preset.mode === 'team' && presetInfo.groupId === 'org') {
+      if (presetInfo.preset.divisionId || presetInfo.preset.division) {
+        return resolveDivisionName(presetInfo.preset.divisionId || presetInfo.preset.division, divisions) || presetInfo.preset.division || '全部署';
+      }
+      return '全部署';
     }
     return getUserDivisionName(currentUser, divisions) || '全部署';
   });
@@ -409,6 +422,8 @@ export function Calendar({
         }
         if (presetInfo.preset.divisionId || presetInfo.preset.division) {
           setSelectedDivision(resolveDivisionName(presetInfo.preset.divisionId || presetInfo.preset.division, divisions) || presetInfo.preset.division || '全部署');
+        } else {
+          setSelectedDivision('全部署');
         }
       }
       if (offices.length > 0 || divisions.length > 0) {
@@ -549,7 +564,13 @@ export function Calendar({
           setSelectedOffice(resolveOfficeName(initialOffice, offices) || initialOffice);
         }
         if (initialDivision) {
-          setSelectedDivision(resolveDivisionName(initialDivision, divisions) || initialDivision);
+          setSelectedDivision(
+            isAllDivisionValue(initialDivision)
+              ? '全部署'
+              : (resolveDivisionName(initialDivision, divisions) || initialDivision)
+          );
+        } else if (initialOffice) {
+          setSelectedDivision('全部署');
         }
       }
       if (initialView) {
@@ -571,7 +592,11 @@ export function Calendar({
             setSelectedOffice(resolveOfficeName(initialOffice, offices) || initialOffice);
           }
           if (initialDivision) {
-            setSelectedDivision(resolveDivisionName(initialDivision, divisions) || initialDivision);
+            setSelectedDivision(
+              isAllDivisionValue(initialDivision)
+                ? '全部署'
+                : (resolveDivisionName(initialDivision, divisions) || initialDivision)
+            );
           }
         }
       }
@@ -704,8 +729,14 @@ export function Calendar({
             setSelectedGroupId(defaultPreset.groupId);
           } else {
             setSelectedGroupId('org');
-            if (defaultPreset.office) setSelectedOffice(defaultPreset.office);
-            if (defaultPreset.division) setSelectedDivision(defaultPreset.division);
+            if (defaultPreset.officeId || defaultPreset.office) {
+              setSelectedOffice(resolveOfficeName(defaultPreset.officeId || defaultPreset.office, offices) || defaultPreset.office || '全社');
+            }
+            if (defaultPreset.divisionId || defaultPreset.division) {
+              setSelectedDivision(resolveDivisionName(defaultPreset.divisionId || defaultPreset.division, divisions) || defaultPreset.division || '全部署');
+            } else {
+              setSelectedDivision('全部署');
+            }
           }
         } else {
           const targetUid = defaultPreset.targetUserId || String(currentUser.id);
@@ -714,8 +745,12 @@ export function Calendar({
             setSelectedGroupId(defaultPreset.groupId);
           } else {
             setSelectedGroupId('org');
-            if (defaultPreset.office) setSelectedOffice(defaultPreset.office);
-            if (defaultPreset.division) setSelectedDivision(defaultPreset.division);
+            if (defaultPreset.officeId || defaultPreset.office) {
+              setSelectedOffice(resolveOfficeName(defaultPreset.officeId || defaultPreset.office, offices) || defaultPreset.office || '全社');
+            }
+            if (defaultPreset.divisionId || defaultPreset.division) {
+              setSelectedDivision(resolveDivisionName(defaultPreset.divisionId || defaultPreset.division, divisions) || defaultPreset.division || '全部署');
+            }
           }
         }
         if (defaultPreset.typeFilter) setSelectedTypeFilter(defaultPreset.typeFilter);
@@ -919,11 +954,12 @@ export function Calendar({
         .map(id => userMap.get(String(id)))
         .filter((u): u is User => Boolean(u));
     } else {
-      list = (allUsers || []).filter(u => {
+      const matched = (allUsers || []).filter(u => {
         const matchOff = !selectedOffice || selectedOffice === '全社' || selectedOffice === '全拠点' || doesUserMatchOffice(u, selectedOffice, offices);
-        const matchDiv = !selectedDivision || selectedDivision === '全部署' || doesUserMatchDivision(u, selectedDivision, divisions);
+        const matchDiv = isAllDivisionValue(selectedDivision) || doesUserMatchDivision(u, selectedDivision, divisions);
         return matchOff && matchDiv;
       });
+      list = isAllDivisionValue(selectedDivision) ? sortUsersByDivision(matched, divisions) : matched;
     }
     if (activePersonalUser && !list.some(u => String(u.id) === String(activePersonalUser.id))) {
       return [activePersonalUser, ...list];
@@ -937,7 +973,7 @@ export function Calendar({
     if (calendarMode === 'personal') {
       const matching = (allUsers || []).filter(u => {
         const matchOff = !nextOffice || nextOffice === '全社' || nextOffice === '全拠点' || doesUserMatchOffice(u, nextOffice, offices);
-        const matchDiv = !selectedDivision || selectedDivision === '全部署' || doesUserMatchDivision(u, selectedDivision, divisions);
+        const matchDiv = isAllDivisionValue(selectedDivision) || doesUserMatchDivision(u, selectedDivision, divisions);
         return matchOff && matchDiv;
       });
       if (matching.length > 0) {
@@ -950,7 +986,7 @@ export function Calendar({
         if (officeUsers.length > 0) {
           const preferred = officeUsers.find(u => currentUser && String(u.id) === String(currentUser.id)) || officeUsers[0];
           const divName = getUserDivisionName(preferred, divisions);
-          if (divName) setSelectedDivision(divName);
+          if (divName && !isAllDivisionValue(selectedDivision)) setSelectedDivision(divName);
           setSelectedPersonalUserId(String(preferred.id));
         }
       }
@@ -959,11 +995,12 @@ export function Calendar({
 
   // 部署変更時に個人モード対象メンバーも自動追従させるハンドラー
   const handleChangeDivisionWithSync = useCallback((nextDivision: string) => {
-    setSelectedDivision(nextDivision);
+    const normalizedNext = isAllDivisionValue(nextDivision) ? '全部署' : nextDivision;
+    setSelectedDivision(normalizedNext);
     if (calendarMode === 'personal') {
       const matching = (allUsers || []).filter(u => {
         const matchOff = !selectedOffice || selectedOffice === '全社' || selectedOffice === '全拠点' || doesUserMatchOffice(u, selectedOffice, offices);
-        const matchDiv = !nextDivision || nextDivision === '全部署' || doesUserMatchDivision(u, nextDivision, divisions);
+        const matchDiv = isAllDivisionValue(normalizedNext) || doesUserMatchDivision(u, normalizedNext, divisions);
         return matchOff && matchDiv;
       });
       if (matching.length > 0 && !matching.some(u => String(u.id) === String(selectedPersonalUserId))) {
@@ -986,8 +1023,10 @@ export function Calendar({
         if (activePersonalUser) {
           const offName = getUserOfficeName(activePersonalUser, offices);
           if (offName) setSelectedOffice(offName);
-          const divName = getUserDivisionName(activePersonalUser, divisions);
-          if (divName) setSelectedDivision(divName);
+          if (!isAllDivisionValue(selectedDivision)) {
+            const divName = getUserDivisionName(activePersonalUser, divisions);
+            if (divName) setSelectedDivision(divName);
+          }
         }
       } else {
         const grp = memberGroups.find(g => g.id === nextGroupId);
@@ -999,9 +1038,9 @@ export function Calendar({
         }
       }
     }
-  }, [calendarMode, activePersonalUser, offices, divisions, memberGroups, selectedPersonalUserId, currentUser]);
+  }, [calendarMode, activePersonalUser, offices, divisions, memberGroups, selectedPersonalUserId, currentUser, selectedDivision]);
 
-  // 個人選択変更時に所属拠点・部署の表示も整合させるハンドラー
+  // 個人選択変更時に所属拠点・部署の表示も整合させるハンドラー（部署「すべて」選択時は絞り込みを維持）
   const handleSelectPersonalUserId = useCallback((userId: string) => {
     setSelectedPersonalUserId(String(userId));
     if (selectedGroupId === 'org') {
@@ -1009,11 +1048,13 @@ export function Calendar({
       if (targetU) {
         const offName = getUserOfficeName(targetU, offices);
         if (offName) setSelectedOffice(offName);
-        const divName = getUserDivisionName(targetU, divisions);
-        if (divName) setSelectedDivision(divName);
+        if (!isAllDivisionValue(selectedDivision)) {
+          const divName = getUserDivisionName(targetU, divisions);
+          if (divName) setSelectedDivision(divName);
+        }
       }
     }
-  }, [selectedGroupId, allUsers, offices, divisions]);
+  }, [selectedGroupId, allUsers, offices, divisions, selectedDivision]);
 
   // 現在の設定に合わせたデフォルト名称の生成
   const getDefaultPresetName = useCallback(() => {
@@ -1026,9 +1067,7 @@ export function Calendar({
       if (selectedOffice && selectedOffice !== '全社' && selectedOffice !== '全拠点') {
         parts.push(selectedOffice);
       }
-      if (selectedDivision && selectedDivision !== '全部署') {
-        parts.push(selectedDivision);
-      }
+      parts.push(formatDivisionDisplay(selectedDivision));
       const teamTitle = parts.length > 0 ? parts.join('・') : '全社';
       return `${teamTitle} (${viewLabel})`;
     } else {
@@ -1051,7 +1090,7 @@ export function Calendar({
         if (grp) parts.push(`👥${grp.name}`);
       } else {
         if (p.office && p.office !== '全社' && p.office !== '全拠点') parts.push(p.office);
-        if (p.division && p.division !== '全部署') parts.push(p.division);
+        parts.push(formatDivisionDisplay(p.division));
       }
     } else {
       const targetName =
@@ -1077,7 +1116,7 @@ export function Calendar({
         parts.push(`👥${activeSelectedGroup.name}`);
       } else {
         if (selectedOffice && selectedOffice !== '全社' && selectedOffice !== '全拠点') parts.push(selectedOffice);
-        if (selectedDivision && selectedDivision !== '全部署') parts.push(selectedDivision);
+        parts.push(formatDivisionDisplay(selectedDivision));
       }
     } else if (activePersonalUser) {
       parts.push(`👤${activePersonalUser.name}`);
@@ -1099,8 +1138,12 @@ export function Calendar({
         setSelectedGroupId('org');
         const resolvedOff = resolveOfficeName(preset.officeId || preset.office, offices);
         if (resolvedOff) setSelectedOffice(resolvedOff);
-        const resolvedDiv = resolveDivisionName(preset.divisionId || preset.division, divisions);
-        if (resolvedDiv) setSelectedDivision(resolvedDiv);
+        if (preset.divisionId || preset.division) {
+          const resolvedDiv = resolveDivisionName(preset.divisionId || preset.division, divisions) || preset.division;
+          if (resolvedDiv) setSelectedDivision(isAllDivisionValue(resolvedDiv) ? '全部署' : resolvedDiv);
+        } else {
+          setSelectedDivision('全部署');
+        }
       }
     } else {
       const targetUid = preset.targetUserId || (currentUser ? String(currentUser.id) : '');
@@ -1131,7 +1174,7 @@ export function Calendar({
     const name = customPresetName.trim() || getDefaultPresetName();
     const isOrg = selectedGroupId === 'org';
     const matchedOff = isOrg && selectedOffice !== '全社' && selectedOffice !== '全拠点' ? resolveOffice(selectedOffice, offices) : undefined;
-    const matchedDiv = isOrg && selectedDivision !== '全部署' ? resolveDivision(selectedDivision, divisions) : undefined;
+    const matchedDiv = isOrg && !isAllDivisionValue(selectedDivision) ? resolveDivision(selectedDivision, divisions) : undefined;
 
     const newPreset: CalendarPreset = {
       id: `cal-preset-${Date.now()}`,
@@ -1143,7 +1186,7 @@ export function Calendar({
       officeId: matchedOff?.id,
       office: isOrg ? (selectedOffice !== '全社' && selectedOffice !== '全拠点' ? (matchedOff?.name || selectedOffice) : undefined) : undefined,
       divisionId: matchedDiv?.id,
-      division: isOrg ? (selectedDivision !== '全部署' ? (matchedDiv?.name || selectedDivision) : undefined) : undefined,
+      division: isOrg ? (!isAllDivisionValue(selectedDivision) ? (matchedDiv?.name || selectedDivision) : undefined) : undefined,
       typeFilter: selectedTypeFilter !== 'all' ? selectedTypeFilter : undefined,
       targetUserId: calendarMode === 'personal' && activePersonalUser ? String(activePersonalUser.id) : undefined,
       targetUserName: calendarMode === 'personal' && activePersonalUser ? activePersonalUser.name : undefined,
@@ -1240,7 +1283,7 @@ export function Calendar({
         if (selectedOffice && selectedOffice !== '全社' && selectedOffice !== '全拠点') {
           shareParams.office = selectedOffice;
         }
-        if (selectedDivision && selectedDivision !== '全部署') {
+        if (!isAllDivisionValue(selectedDivision)) {
           shareParams.division = selectedDivision;
         }
       }
@@ -1270,7 +1313,7 @@ export function Calendar({
         calendarMode === 'team'
           ? isUsingMyGroup && activeSelectedGroup
             ? `チーム予定 (👥${activeSelectedGroup.name}・${viewLabel})`
-            : `チーム予定 (${selectedOffice} / ${selectedDivision}・${viewLabel})`
+            : `チーム予定 (${selectedOffice} / ${formatDivisionDisplay(selectedDivision)}・${viewLabel})`
           : `${activePersonalUser?.name || '個人'}の予定 (${viewLabel})`;
       const typeSubtitle =
         selectedTypeFilter && selectedTypeFilter !== 'all'
@@ -1282,7 +1325,7 @@ export function Calendar({
         ...shareParams,
         groupId: isUsingMyGroup && activeSelectedGroup ? activeSelectedGroup.id : undefined,
         office: isUsingMyGroup ? '全社' : (selectedOffice || '全社'),
-        division: isUsingMyGroup ? '全部署' : (selectedDivision || '全部署'),
+        division: isUsingMyGroup ? '全部署' : (isAllDivisionValue(selectedDivision) ? '全部署' : selectedDivision),
         type: selectedTypeFilter || 'all',
       };
 
@@ -1922,7 +1965,7 @@ export function Calendar({
     return list;
   }, [expandedEvents, selectedTypeFilter, currentUser, activePersonalUser, calendarMode, openSchedulePolls, allUsers, assetSchedules]);
 
-  // チーム表示用の所属メンバー抽出をメモ化 (マイグループ選択時はそのメンバー、未選択時は拠点・部署マスターID照合)
+  // チーム表示用の所属メンバー抽出をメモ化 (マイグループ選択時はそのメンバー、未選択時は拠点・部署マスターID照合。部署「すべて」時は選択拠点の全メンバーを部署順に整列)
   const teamMembers = React.useMemo(() => {
     if (activeSelectedGroup) {
       const userMap = new Map((allUsers || []).map(u => [String(u.id), u]));
@@ -1930,42 +1973,35 @@ export function Calendar({
         .map(id => userMap.get(String(id)))
         .filter((u): u is User => Boolean(u));
     }
-    return (allUsers || []).filter(u => {
-      if (selectedOffice === '全社' || selectedOffice === '全拠点' || selectedDivision === '全部署') {
+    const matched = (allUsers || []).filter(u => {
+      if (selectedOffice === '全社' || selectedOffice === '全拠点') {
         return false;
       }
-      return doesUserMatchOffice(u, selectedOffice, offices) && doesUserMatchDivision(u, selectedDivision, divisions);
+      const matchDiv = isAllDivisionValue(selectedDivision) || doesUserMatchDivision(u, selectedDivision, divisions);
+      return doesUserMatchOffice(u, selectedOffice, offices) && matchDiv;
     });
+    return isAllDivisionValue(selectedDivision) ? sortUsersByDivision(matched, divisions) : matched;
   }, [allUsers, selectedOffice, selectedDivision, activeSelectedGroup, offices, divisions]);
 
   const handleToggleMode = (mode: 'personal' | 'team') => {
     setCalendarMode(mode);
     if (mode === 'team') {
-      let nextOffice = selectedOffice;
       if (selectedOffice === '全社' || selectedOffice === '全拠点') {
         const targetOffice = getUserOfficeName(currentUser, offices) || officeNames.find(o => o !== '全社' && o !== '全拠点') || officeNames[0] || '';
         if (targetOffice) {
           setSelectedOffice(targetOffice);
-          nextOffice = targetOffice;
         }
       }
-      let nextDivision = selectedDivision;
-      if (selectedDivision === '全部署') {
-        const targetDivision = getUserDivisionName(currentUser, divisions) || divisionNames.find(d => d !== '全部署') || divisionNames[0] || '';
-        if (targetDivision) {
-          setSelectedDivision(targetDivision);
-          nextDivision = targetDivision;
-        }
-      }
-      
       if (view !== 'week' && view !== 'day') {
         setView('week');
       }
     } else if (mode === 'personal' && selectedGroupId === 'org' && activePersonalUser) {
       const offName = getUserOfficeName(activePersonalUser, offices);
       if (offName) setSelectedOffice(offName);
-      const divName = getUserDivisionName(activePersonalUser, divisions);
-      if (divName) setSelectedDivision(divName);
+      if (!isAllDivisionValue(selectedDivision)) {
+        const divName = getUserDivisionName(activePersonalUser, divisions);
+        if (divName) setSelectedDivision(divName);
+      }
     }
   };
 
@@ -3563,12 +3599,13 @@ export function Calendar({
                     ))}
                   </select>
                   <select
-                    value={selectedDivision}
+                    value={isAllDivisionValue(selectedDivision) ? '全部署' : selectedDivision}
                     onChange={e => handleChangeDivisionWithSync(e.target.value)}
                     className="bg-white border border-slate-200 rounded px-2 py-1 text-xs font-semibold text-slate-800 focus:outline-none focus:ring-2 focus:ring-indigo-500 cursor-pointer shadow-2xs"
                     title="部署フィルター"
                   >
-                    {divisionNames.filter(d => d !== '全部署').map(d => (
+                    <option value="全部署">すべて</option>
+                    {divisionNames.filter(d => !isAllDivisionValue(d)).map(d => (
                       <option key={d} value={d}>{d}</option>
                     ))}
                   </select>
@@ -4015,11 +4052,12 @@ export function Calendar({
                           <div>
                             <label className="text-[11px] font-bold text-slate-600 mb-1 block">部署</label>
                             <select
-                              value={selectedDivision}
+                              value={isAllDivisionValue(selectedDivision) ? '全部署' : selectedDivision}
                               onChange={e => handleChangeDivisionWithSync(e.target.value)}
                               className="w-full bg-slate-50 border border-slate-200 rounded px-2 py-1 text-xs font-semibold text-slate-800"
                             >
-                              {divisionNames.filter(d => d !== '全部署').map(d => (
+                              <option value="全部署">すべて</option>
+                              {divisionNames.filter(d => !isAllDivisionValue(d)).map(d => (
                                 <option key={d} value={d}>{d}</option>
                               ))}
                             </select>
@@ -4125,7 +4163,7 @@ export function Calendar({
                   </div>
                   <div className="text-xs font-bold text-slate-900 truncate">
                     {selectedGroupId === 'org' ? (
-                      `🏢 ${selectedOffice || '全社'} / ${selectedDivision || '全部署'}`
+                      `🏢 ${selectedOffice || '全社'} / ${formatDivisionDisplay(selectedDivision)}`
                     ) : (
                       `👥 ${activeSelectedGroup?.name || 'マイグループ'}`
                     )}
@@ -4172,7 +4210,7 @@ export function Calendar({
                     <span>個人表示対象</span>
                     <span className="text-[9px] px-1 py-0.1 bg-amber-100 text-amber-900 rounded font-bold truncate">
                       {selectedGroupId === 'org'
-                        ? `🏢 ${selectedOffice || '全社'} / ${selectedDivision || '全部署'}`
+                        ? `🏢 ${selectedOffice || '全社'} / ${formatDivisionDisplay(selectedDivision)}`
                         : `👥 ${activeSelectedGroup?.name || 'マイグループ'}`}
                     </span>
                   </div>
@@ -5838,11 +5876,12 @@ export function Calendar({
                   <Users className="w-3.5 h-3.5 text-indigo-400 shrink-0" />
                   <span className="text-slate-400 font-medium">部署:</span>
                   <select
-                    value={selectedDivision}
+                    value={isAllDivisionValue(selectedDivision) ? '全部署' : selectedDivision}
                     onChange={e => setSelectedDivision(e.target.value)}
                     className="bg-slate-800 border border-slate-600 text-white rounded px-2 py-0.5 font-bold focus:outline-none cursor-pointer"
                   >
-                    {divisionNames.filter(d => d !== '全部署').map(d => (
+                    <option value="全部署">すべて</option>
+                    {divisionNames.filter(d => !isAllDivisionValue(d)).map(d => (
                       <option key={d} value={d}>{d}</option>
                     ))}
                   </select>
