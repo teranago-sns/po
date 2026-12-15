@@ -256,3 +256,67 @@ export interface PersonalMailSendPreferences {
   autoBccSelfDefault: boolean;
 }
 
+/** 自動除外ルールの適用スコープ（全社 / 拠点 / 個人） */
+export type MailExcludeRuleScope = 'global' | 'office' | 'user';
+
+/** 複数条件の評価方法（all: すべて満たす[AND] / any: いずれか満たす[OR]） */
+export type MailExcludeRuleMatchMode = 'all' | 'any';
+
+/** 自動除外ルールのヘッダー判定条件 */
+export interface MailExcludeRuleConditions {
+  /** 差出人アドレス（部分一致または完全一致、カンマ/改行区切りで複数指定可） */
+  fromAddress?: string;
+  /** 差出人ドメイン（例: example.com / @example.com、カンマ/改行区切りで複数指定可） */
+  fromDomain?: string;
+  /** 件名キーワード（含む、カンマ/改行区切りで複数指定可） */
+  subjectContains?: string;
+  /** 宛先(To / CC)アドレス・キーワード（含む、カンマ/改行区切りで複数指定可） */
+  toOrCcContains?: string;
+}
+
+/** 自動除外ルール（全社・拠点・個人共通モデル） */
+export interface PersonalMailExcludeRule {
+  id: string;
+  scope: MailExcludeRuleScope;
+  /** scope === 'office' 時のマスター拠点ID */
+  officeId?: string | null;
+  /** 補助用拠点コード */
+  officeCode?: string | null;
+  /** 表示・後方互換用の拠点名 */
+  officeName?: string | null;
+  /** scope === 'user' 時の所有ユーザーID */
+  ownerUserId?: string | null;
+  /** ルール表示名 */
+  name: string;
+  conditions: MailExcludeRuleConditions;
+  matchMode: MailExcludeRuleMatchMode;
+  isEnabled: boolean;
+  createdByUserId?: string;
+  createdByName?: string;
+  createdAt?: string;
+  updatedAt?: string;
+}
+
+/** 自動除外ルール作成・編集用ドラフト */
+export interface PersonalMailExcludeRuleDraft {
+  scope?: MailExcludeRuleScope;
+  officeId?: string;
+  officeCode?: string;
+  officeName?: string;
+  name: string;
+  conditions: MailExcludeRuleConditions;
+  matchMode: MailExcludeRuleMatchMode;
+  isEnabled: boolean;
+}
+
+/** 個人メール画面向け自動除外ルール一括取得レスポンス */
+export interface PersonalMailMyExcludeRulesResponse {
+  personalRules: PersonalMailExcludeRule[];
+  orgRules: PersonalMailExcludeRule[];
+  disabledOrgRuleIds: string[];
+  syncedAt?: string;
+  /** バックエンド未反映(404)時に端末ローカルフォールバック中か */
+  isLocalFallback?: boolean;
+}
+
+

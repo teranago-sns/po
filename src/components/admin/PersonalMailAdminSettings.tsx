@@ -30,6 +30,7 @@ import {
 } from '../../types/personalMail';
 import { getUserDivisionName, getUserOfficeName } from '../../utils/masterResolver';
 import { sortUsersByDivision } from '../../utils/userSort';
+import { PersonalMailExcludeRulesAdmin } from './PersonalMailExcludeRulesAdmin';
 
 interface PersonalMailAdminSettingsProps {
   allUsers: User[];
@@ -925,6 +926,9 @@ export const PersonalMailAdminSettings: React.FC<PersonalMailAdminSettingsProps>
           </table>
         </div>
       </div>
+
+      {/* セクション3: 全社共通・拠点別 メール自動除外ルール管理 */}
+      <PersonalMailExcludeRulesAdmin offices={offices} />
 
       {/* メールサーバー追加・編集モーダル */}
       {isServerModalOpen && (

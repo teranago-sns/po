@@ -32,6 +32,7 @@ import {
   PenSquare,
   FileEdit,
   Settings,
+  Filter,
 } from 'lucide-react';
 import { API_BASE_URL } from '../../config/api';
 import { AttachmentFile, CalendarEvent, EventType, User } from '../../types';
@@ -42,6 +43,8 @@ import {
   MailAttachmentMeta,
   MailComposeSeed,
   PersonalMailBodyPayload,
+  PersonalMailExcludeRule,
+  PersonalMailExcludeRuleDraft,
   PersonalMailFlagItem,
   PersonalMailHeaderPayload,
   PersonalMailMyAccount,
@@ -49,6 +52,7 @@ import {
 } from '../../types/personalMail';
 import {
   applyServerMailFlags,
+  bulkExcludeLocalMails,
   clearLocalMailCacheForUser,
   deleteLocalDraft,
   deleteLocalSentMail,
@@ -65,11 +69,22 @@ import {
   saveFetchedMailBody,
   saveMailSendPreferences,
 } from '../../utils/personalMailDb';
+import {
+  buildRuleDraftFromMail,
+  createMyMailExcludeRule,
+  deleteMyMailExcludeRule,
+  fetchMyMailExcludeRules,
+  findMatchingExcludeRule,
+  getEffectiveExcludeRules,
+  setMyOrgRuleOverride,
+  updateMyMailExcludeRule,
+} from '../../utils/personalMailExcludeRules';
 import { buildSafeMailSrcDoc } from '../../utils/mailHtmlSanitizer';
 import { FilePreviewModal } from '../FilePreviewModal';
 import { QuickTaskFromSourceModal } from '../ProjectManagement/QuickTaskFromSourceModal';
 import { ensureJstIsoString, getLocalDateStr } from '../../utils/dateUtils';
 import { MailComposeModal } from './MailComposeModal';
+import { MailExcludeRulesModal } from './MailExcludeRulesModal';
 
 interface PersonalMailViewProps {
   currentUser: User;
@@ -281,6 +296,24 @@ export const PersonalMailView: React.FC<PersonalMailViewProps> = ({
   // ローカルキャッシュ消去確認
   const [isClearConfirmOpen, setIsClearConfirmOpen] = useState(false);
 
+  // 自動除外ルール（全社・拠点・個人 / 個人優先）
+  const [personalExcludeRules, setPersonalExcludeRules] = useState<PersonalMailExcludeRule[]>([]);
+  const [orgExcludeRules, setOrgExcludeRules] = useState<PersonalMailExcludeRule[]>([]);
+  const [disabledOrgRuleIds, setDisabledOrgRuleIds] = useState<string[]>([]);
+  const [isExcludeRulesLocalFallback, setIsExcludeRulesLocalFallback] = useState(false);
+  const [isExcludeRulesModalOpen, setIsExcludeRulesModalOpen] = useState(false);
+  const [excludeRuleInitialDraft, setExcludeRuleInitialDraft] =
+    useState<PersonalMailExcludeRuleDraft | null>(null);
+
+  const effectiveExcludeRules = useMemo(
+    () => getEffectiveExcludeRules(personalExcludeRules, orgExcludeRules, disabledOrgRuleIds),
+    [personalExcludeRules, orgExcludeRules, disabledOrgRuleIds]
+  );
+  const effectiveExcludeRulesRef = useRef<PersonalMailExcludeRule[]>(effectiveExcludeRules);
+  useEffect(() => {
+    effectiveExcludeRulesRef.current = effectiveExcludeRules;
+  }, [effectiveExcludeRules]);
+
   const userId = String(currentUser.id);
   const accountId = account?.accountId || '';
 
@@ -331,13 +364,18 @@ export const PersonalMailView: React.FC<PersonalMailViewProps> = ({
         }
       }
       try {
-        const res = await fetch(`${API_BASE_URL}/personal-mail/me/flags`, {
-          method: 'PUT',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ items }),
-        });
-        if (res.status === 404) {
-          flagSyncSupportedRef.current = false;
+        // 1リクエスト上限500件に合わせて分割送信
+        for (let i = 0; i < items.length; i += 500) {
+          const chunk = items.slice(i, i + 500);
+          const res = await fetch(`${API_BASE_URL}/personal-mail/me/flags`, {
+            method: 'PUT',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ items: chunk }),
+          });
+          if (res.status === 404) {
+            flagSyncSupportedRef.current = false;
+            break;
+          }
         }
       } catch {
         // 通信一時エラー時は端末ローカル状態を維持し、次回同期時に再整合
@@ -345,6 +383,24 @@ export const PersonalMailView: React.FC<PersonalMailViewProps> = ({
     },
     [account, accountId, impersonatorAdmin]
   );
+
+  const refreshExcludeRules = useCallback(async (): Promise<PersonalMailExcludeRule[]> => {
+    if (!account || !accountId || impersonatorAdmin) {
+      return effectiveExcludeRulesRef.current;
+    }
+    const res = await fetchMyMailExcludeRules(userId);
+    setPersonalExcludeRules(res.personalRules);
+    setOrgExcludeRules(res.orgRules);
+    setDisabledOrgRuleIds(res.disabledOrgRuleIds);
+    setIsExcludeRulesLocalFallback(Boolean(res.isLocalFallback));
+    const nextEffective = getEffectiveExcludeRules(
+      res.personalRules,
+      res.orgRules,
+      res.disabledOrgRuleIds
+    );
+    effectiveExcludeRulesRef.current = nextEffective;
+    return nextEffective;
+  }, [account, accountId, impersonatorAdmin, userId]);
 
   const fetchAndApplyServerFlags = useCallback(
     async (currentLocalMails?: LocalPersonalMailRecord[]) => {
@@ -439,12 +495,24 @@ export const PersonalMailView: React.FC<PersonalMailViewProps> = ({
         typeof meta?.unloadedServerCount === 'number' ? meta.unloadedServerCount : null
       );
 
-      // サーバー同期フラグを取得して反映（初回同期前に serverFlagsMapRef を温めておく）
-      const syncedWithFlags = await fetchAndApplyServerFlags(localList);
-      if (!cancelled && syncedWithFlags) {
-        setMails(syncedWithFlags);
-      }
+      // サーバー同期フラグ・自動除外ルールを並列取得して反映（初回同期前に最新化しておく）
+      const [syncedWithFlags, excludeRes] = await Promise.all([
+        fetchAndApplyServerFlags(localList),
+        fetchMyMailExcludeRules(userId),
+      ]);
       if (!cancelled) {
+        if (syncedWithFlags) {
+          setMails(syncedWithFlags);
+        }
+        setPersonalExcludeRules(excludeRes.personalRules);
+        setOrgExcludeRules(excludeRes.orgRules);
+        setDisabledOrgRuleIds(excludeRes.disabledOrgRuleIds);
+        setIsExcludeRulesLocalFallback(Boolean(excludeRes.isLocalFallback));
+        effectiveExcludeRulesRef.current = getEffectiveExcludeRules(
+          excludeRes.personalRules,
+          excludeRes.orgRules,
+          excludeRes.disabledOrgRuleIds
+        );
         setIsInitialLoading(false);
       }
     };
@@ -496,8 +564,34 @@ export const PersonalMailView: React.FC<PersonalMailViewProps> = ({
       const totalCount: number | undefined =
         typeof data.serverTotalCount === 'number' ? data.serverTotalCount : undefined;
 
-      // 他端末での既読・スター・除外変更も同時に最新化
-      await fetchAndApplyServerFlags();
+      // 他端末での既読・スター・除外変更および最新の自動除外ルールを同時に最新化
+      const [, latestEffectiveRules] = await Promise.all([
+        fetchAndApplyServerFlags(),
+        refreshExcludeRules(),
+      ]);
+
+      // 新着メールのみ自動除外ルールを適用（既存メール・別端末で操作済みのUIDLは上書きしない）
+      // 仕様: 未読状態（isRead: false）のまま「除外」タブへ移動
+      const existingUidlSet = new Set(knownUidls);
+      const autoExcludedFlags: PersonalMailFlagItem[] = [];
+      if (latestEffectiveRules.length > 0 && newHeaders.length > 0) {
+        for (const h of newHeaders) {
+          const uidl = String(h.uidl || '');
+          if (!uidl || existingUidlSet.has(uidl) || serverFlagsMapRef.current.has(uidl)) {
+            continue;
+          }
+          if (findMatchingExcludeRule(h, latestEffectiveRules)) {
+            const flagItem: PersonalMailFlagItem = {
+              uidl,
+              isRead: false,
+              isStarred: false,
+              isExcluded: true,
+            };
+            serverFlagsMapRef.current.set(uidl, flagItem);
+            autoExcludedFlags.push(flagItem);
+          }
+        }
+      }
 
       const merged = await mergeSyncedHeaders(
         userId,
@@ -520,8 +614,19 @@ export const PersonalMailView: React.FC<PersonalMailViewProps> = ({
         setUnloadedServerCount(Math.max(0, totalCount - merged.length));
       }
 
+      if (autoExcludedFlags.length > 0) {
+        pushMailFlagsToServer(autoExcludedFlags);
+      }
+
       if (newHeaders.length > 0) {
-        showToast('success', `${newHeaders.length}件の新着メールを取り込みました。`);
+        if (autoExcludedFlags.length > 0) {
+          showToast(
+            'success',
+            `${newHeaders.length}件の新着メールを取り込みました（うち ${autoExcludedFlags.length}件を未読のまま自動除外）。`
+          );
+        } else {
+          showToast('success', `${newHeaders.length}件の新着メールを取り込みました。`);
+        }
       } else {
         showToast('info', '新着メールはありませんでした。');
       }
@@ -530,7 +635,19 @@ export const PersonalMailView: React.FC<PersonalMailViewProps> = ({
     } finally {
       setIsSyncing(false);
     }
-  }, [account, accountId, impersonatorAdmin, isSyncing, isLoadingOlder, mails, userId, showToast, fetchAndApplyServerFlags]);
+  }, [
+    account,
+    accountId,
+    impersonatorAdmin,
+    isSyncing,
+    isLoadingOlder,
+    mails,
+    userId,
+    showToast,
+    fetchAndApplyServerFlags,
+    refreshExcludeRules,
+    pushMailFlagsToServer,
+  ]);
 
   // 保存済みの中で一番古いメールよりさらに過去の80件を読み込む
   const handleLoadOlderMails = useCallback(async () => {
@@ -573,6 +690,29 @@ export const PersonalMailView: React.FC<PersonalMailViewProps> = ({
       const totalCount: number | undefined =
         typeof data.serverTotalCount === 'number' ? data.serverTotalCount : undefined;
 
+      // 初取得の過去メールにも有効な自動除外ルールを適用（未読のまま除外）
+      const existingUidlSet = new Set(knownUidls);
+      const latestRules = effectiveExcludeRulesRef.current;
+      const autoExcludedFlags: PersonalMailFlagItem[] = [];
+      if (latestRules.length > 0 && olderHeaders.length > 0) {
+        for (const h of olderHeaders) {
+          const uidl = String(h.uidl || '');
+          if (!uidl || existingUidlSet.has(uidl) || serverFlagsMapRef.current.has(uidl)) {
+            continue;
+          }
+          if (findMatchingExcludeRule(h, latestRules)) {
+            const flagItem: PersonalMailFlagItem = {
+              uidl,
+              isRead: false,
+              isStarred: false,
+              isExcluded: true,
+            };
+            serverFlagsMapRef.current.set(uidl, flagItem);
+            autoExcludedFlags.push(flagItem);
+          }
+        }
+      }
+
       const merged = await mergeSyncedHeaders(
         userId,
         accountId,
@@ -588,6 +728,10 @@ export const PersonalMailView: React.FC<PersonalMailViewProps> = ({
         setServerTotalCount(totalCount);
       }
 
+      if (autoExcludedFlags.length > 0) {
+        pushMailFlagsToServer(autoExcludedFlags);
+      }
+
       const mergedUidls = new Set(merged.map((m) => m.uidl));
       const nextRemaining =
         activeServerUidls.length > 0
@@ -598,7 +742,14 @@ export const PersonalMailView: React.FC<PersonalMailViewProps> = ({
       setUnloadedServerCount(nextRemaining);
 
       if (olderHeaders.length > 0) {
-        showToast('success', `過去のメールをさらに ${olderHeaders.length}件 読み込みました。`);
+        if (autoExcludedFlags.length > 0) {
+          showToast(
+            'success',
+            `過去のメールをさらに ${olderHeaders.length}件 読み込みました（うち ${autoExcludedFlags.length}件を未読のまま自動除外）。`
+          );
+        } else {
+          showToast('success', `過去のメールをさらに ${olderHeaders.length}件 読み込みました。`);
+        }
       } else if (nextRemaining > 0) {
         showToast(
           'info',
@@ -612,7 +763,138 @@ export const PersonalMailView: React.FC<PersonalMailViewProps> = ({
     } finally {
       setIsLoadingOlder(false);
     }
-  }, [account, accountId, impersonatorAdmin, isSyncing, isLoadingOlder, mails, userId, showToast]);
+  }, [account, accountId, impersonatorAdmin, isSyncing, isLoadingOlder, mails, userId, showToast, pushMailFlagsToServer]);
+
+  // 既存の受信箱メールへ自動除外ルールを一括適用（未読状態 isRead は一切変更しない）
+  const applyExcludeRulesToExistingMails = useCallback(
+    async (rulesToApply: PersonalMailExcludeRule[]): Promise<number> => {
+      if (!accountId || !rulesToApply || rulesToApply.length === 0) return 0;
+      const matched = mails.filter(
+        (m) => !m.isHiddenLocally && Boolean(findMatchingExcludeRule(m, rulesToApply))
+      );
+      if (matched.length === 0) return 0;
+
+      const targetUidls = matched.map((m) => m.uidl);
+      const { allMails, updatedRecords } = await bulkExcludeLocalMails(userId, accountId, targetUidls);
+      setMails(allMails);
+
+      if (selectedUidl && targetUidls.includes(selectedUidl)) {
+        setSelectedUidl(null);
+      }
+
+      const flagItems: PersonalMailFlagItem[] = matched.map((m) => ({
+        uidl: m.uidl,
+        isRead: m.isRead,
+        isStarred: m.isStarred,
+        isExcluded: true,
+      }));
+      pushMailFlagsToServer(flagItems);
+
+      return updatedRecords.length;
+    },
+    [accountId, mails, userId, selectedUidl, pushMailFlagsToServer]
+  );
+
+  const handleCreatePersonalExcludeRule = useCallback(
+    async (draft: PersonalMailExcludeRuleDraft, applyToExisting: boolean) => {
+      const { rule, isLocalFallback } = await createMyMailExcludeRule(
+        userId,
+        draft,
+        currentUser.name
+      );
+      setPersonalExcludeRules((prev) => [rule, ...prev.filter((r) => r.id !== rule.id)]);
+      setIsExcludeRulesLocalFallback(isLocalFallback);
+      if (applyToExisting && rule.isEnabled) {
+        const count = await applyExcludeRulesToExistingMails([rule]);
+        showToast(
+          'success',
+          count > 0
+            ? `除外ルール「${rule.name}」を作成し、受信箱の ${count}件 を未読状態を維持して除外へ移動しました。`
+            : `除外ルール「${rule.name}」を作成しました（該当する既存メールはありませんでした）。`
+        );
+      } else {
+        showToast('success', `除外ルール「${rule.name}」を作成しました。`);
+      }
+    },
+    [userId, currentUser.name, applyExcludeRulesToExistingMails, showToast]
+  );
+
+  const handleUpdatePersonalExcludeRule = useCallback(
+    async (ruleId: string, draft: PersonalMailExcludeRuleDraft, applyToExisting: boolean) => {
+      const { rule, isLocalFallback } = await updateMyMailExcludeRule(userId, ruleId, draft);
+      setPersonalExcludeRules((prev) => prev.map((r) => (r.id === rule.id ? rule : r)));
+      setIsExcludeRulesLocalFallback(isLocalFallback);
+      if (applyToExisting && rule.isEnabled) {
+        const count = await applyExcludeRulesToExistingMails([rule]);
+        showToast(
+          'success',
+          count > 0
+            ? `除外ルール「${rule.name}」を更新し、受信箱の ${count}件 を除外へ移動しました。`
+            : `除外ルール「${rule.name}」を更新しました。`
+        );
+      } else {
+        showToast('info', `除外ルール「${rule.name}」を更新しました。`);
+      }
+    },
+    [userId, applyExcludeRulesToExistingMails, showToast]
+  );
+
+  const handleDeletePersonalExcludeRule = useCallback(
+    async (ruleId: string) => {
+      const { isLocalFallback } = await deleteMyMailExcludeRule(userId, ruleId);
+      setPersonalExcludeRules((prev) => prev.filter((r) => r.id !== ruleId));
+      setIsExcludeRulesLocalFallback(isLocalFallback);
+      showToast('info', '個人除外ルールを削除しました。');
+    },
+    [userId, showToast]
+  );
+
+  const handleToggleOrgRuleOverride = useCallback(
+    async (ruleId: string, isDisabled: boolean) => {
+      const { disabledOrgRuleIds: nextIds, isLocalFallback } = await setMyOrgRuleOverride(
+        userId,
+        ruleId,
+        isDisabled
+      );
+      setDisabledOrgRuleIds(nextIds);
+      setIsExcludeRulesLocalFallback(isLocalFallback);
+      showToast(
+        'info',
+        isDisabled
+          ? 'この組織ルールを自分だけ OFF にしました（個人設定優先）。'
+          : 'この組織ルールを自分用に ON へ戻しました。'
+      );
+    },
+    [userId, showToast]
+  );
+
+  const handleApplyAllExcludeRulesToExisting = useCallback(async (): Promise<number> => {
+    const count = await applyExcludeRulesToExistingMails(effectiveExcludeRules);
+    if (count > 0) {
+      showToast(
+        'success',
+        `受信箱の ${count}件 を未読状態を維持したまま「除外」タブへ移動しました。`
+      );
+    } else {
+      showToast('info', '有効な除外ルールに一致する受信箱メールはありませんでした。');
+    }
+    return count;
+  }, [applyExcludeRulesToExistingMails, effectiveExcludeRules, showToast]);
+
+  const openExcludeRulesModal = useCallback(() => {
+    setExcludeRuleInitialDraft(null);
+    setIsExcludeRulesModalOpen(true);
+    refreshExcludeRules();
+  }, [refreshExcludeRules]);
+
+  const openExcludeRuleFromMail = useCallback(
+    (mail: LocalPersonalMailRecord) => {
+      setExcludeRuleInitialDraft(buildRuleDraftFromMail(mail, 'fromAddress'));
+      setIsExcludeRulesModalOpen(true);
+      refreshExcludeRules();
+    },
+    [refreshExcludeRules]
+  );
 
   // 初回ロード後、まだ1度も同期していない場合は自動で初回同期を1回実行
   const autoSyncedAccountRef = useRef<string | null>(null);
@@ -1259,6 +1541,20 @@ export const PersonalMailView: React.FC<PersonalMailViewProps> = ({
           >
             <RefreshCw className={`w-3.5 h-3.5 ${isSyncing ? 'animate-spin' : ''}`} />
             {isSyncing ? '確認中...' : '新着を確認'}
+          </button>
+          <button
+            type="button"
+            onClick={openExcludeRulesModal}
+            className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl text-xs font-bold text-slate-700 bg-slate-100 hover:bg-indigo-50 hover:text-indigo-700 transition-colors cursor-pointer whitespace-nowrap"
+            title="メール自動除外ルールの設定（全社・拠点・個人 / 個人設定優先）"
+          >
+            <Filter className="w-3.5 h-3.5" />
+            <span className="hidden sm:inline">除外ルール</span>
+            {effectiveExcludeRules.length > 0 && (
+              <span className="px-1.5 py-0.2 rounded-full text-[10px] font-bold bg-indigo-600 text-white">
+                {effectiveExcludeRules.length}
+              </span>
+            )}
           </button>
           <button
             type="button"
@@ -1912,6 +2208,15 @@ export const PersonalMailView: React.FC<PersonalMailViewProps> = ({
                       </>
                     )}
                   </button>
+                  <button
+                    type="button"
+                    onClick={() => openExcludeRuleFromMail(selectedMail)}
+                    className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg text-xs font-semibold text-slate-500 hover:bg-white hover:text-indigo-700 border border-transparent hover:border-slate-200 transition-colors cursor-pointer whitespace-nowrap"
+                    title="このメールの差出人・ドメイン・件名から自動除外ルールを作成します"
+                  >
+                    <Filter className="w-3.5 h-3.5" />
+                    <span className="hidden sm:inline">自動除外</span>
+                  </button>
                   {selectedMail.bodyFetched && !selectedMail.missingOnServer && (
                     <button
                       type="button"
@@ -2493,6 +2798,26 @@ export const PersonalMailView: React.FC<PersonalMailViewProps> = ({
           </div>
         </div>
       )}
+
+      {/* 自動除外ルールモーダル（全社・拠点・個人 / 個人設定優先） */}
+      <MailExcludeRulesModal
+        isOpen={isExcludeRulesModalOpen}
+        onClose={() => {
+          setIsExcludeRulesModalOpen(false);
+          setExcludeRuleInitialDraft(null);
+        }}
+        personalRules={personalExcludeRules}
+        orgRules={orgExcludeRules}
+        disabledOrgRuleIds={disabledOrgRuleIds}
+        isLocalFallback={isExcludeRulesLocalFallback}
+        inboxMails={visibleMails}
+        initialDraft={excludeRuleInitialDraft}
+        onCreatePersonalRule={handleCreatePersonalExcludeRule}
+        onUpdatePersonalRule={handleUpdatePersonalExcludeRule}
+        onDeletePersonalRule={handleDeletePersonalExcludeRule}
+        onToggleOrgRuleOverride={handleToggleOrgRuleOverride}
+        onApplyAllRulesToExisting={handleApplyAllExcludeRulesToExisting}
+      />
     </div>
   );
 };

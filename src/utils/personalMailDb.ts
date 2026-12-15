@@ -533,6 +533,66 @@ export async function patchLocalMailRecord(
   }
 }
 
+/**
+ * 複数UIDLのメールを一括で「除外（isHiddenLocally = true）」へ移動する
+ * ※ 未読状態（isRead）・スター（isStarred）は一切変更しない（未読のまま除外タブへ移動）
+ */
+export async function bulkExcludeLocalMails(
+  userId: string,
+  accountId: string,
+  targetUidls: string[]
+): Promise<{ updatedRecords: LocalPersonalMailRecord[]; allMails: LocalPersonalMailRecord[] }> {
+  const uid = String(userId);
+  const accId = String(accountId);
+  const existing = await loadLocalMails(uid, accId);
+  if (existing.length === 0 || targetUidls.length === 0) {
+    return { updatedRecords: [], allMails: existing };
+  }
+
+  const targetSet = new Set(targetUidls.map(String));
+  const updatedRecords: LocalPersonalMailRecord[] = [];
+  const nextList = existing.map((rec) => {
+    if (targetSet.has(rec.uidl) && !rec.isHiddenLocally) {
+      const next: LocalPersonalMailRecord = {
+        ...rec,
+        isHiddenLocally: true,
+      };
+      updatedRecords.push(next);
+      return next;
+    }
+    return rec;
+  });
+
+  if (updatedRecords.length > 0 && isIndexedDbSupported()) {
+    try {
+      const db = await openMailDb();
+      await new Promise<void>((resolve, reject) => {
+        const tx = db.transaction(STORE_MESSAGES, 'readwrite');
+        const store = tx.objectStore(STORE_MESSAGES);
+        for (const rec of updatedRecords) {
+          store.put(rec);
+        }
+        tx.oncomplete = () => {
+          db.close();
+          resolve();
+        };
+        tx.onerror = () => {
+          db.close();
+          reject(tx.error);
+        };
+        tx.onabort = () => {
+          db.close();
+          resolve();
+        };
+      });
+    } catch (err) {
+      console.warn('[PersonalMailDB] bulkExcludeLocalMails failed:', err);
+    }
+  }
+
+  return { updatedRecords, allMails: nextList };
+}
+
 /** サーバーから取得した既読・スター・除外フラグをローカル保存メールへ一括反映 */
 export async function applyServerMailFlags(
   userId: string,
