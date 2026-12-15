@@ -113,7 +113,8 @@ import {
   normalizeJobNo,
   isSameJobNo,
 } from '../utils/crmInspectionPdfParser';
-import { ensureJstIsoString } from '../utils/dateUtils';
+import { ensureJstIsoString, getLocalDateStr } from '../utils/dateUtils';
+import { fetchFullEventDetail } from '../utils/eventDetailHydrator';
 
 interface InspectionSchedulerProps {
   allUsers: User[];
@@ -122,7 +123,7 @@ interface InspectionSchedulerProps {
   divisions?: DivisionMaster[];
   events?: CalendarEvent[];
   onAddEvents: (events: CalendarEvent[]) => void;
-  onUpdateEvent?: (event: CalendarEvent) => void;
+  onUpdateEvent?: (event: CalendarEvent) => void | Promise<boolean | void>;
   onDeleteEvent?: (eventId: string) => void;
   onNavigateToCalendar?: () => void;
 }
@@ -1105,7 +1106,90 @@ export function InspectionScheduler({
   };
 
   // ------------------------------------------
+  // 点検予定アイテムに対応するカレンダー予定を安全に特定（日付・作業No優先で誤一致を防止）
+  // ------------------------------------------
+  const buildInspectionEventMemo = useCallback((item: InspectionItem): string => {
+    const slotType = getInspectionTimeSlotType(item);
+    return [
+      `【作業No】${item.jobNo || '未設定'}`,
+      item.siteCode ? `【現場コード】${item.siteCode}` : '',
+      slotType !== 'custom' ? `【時間帯】${slotType === 'undecided' ? '未定' : slotType.toUpperCase()}` : '',
+      `【台数】${item.quantity}台`,
+      item.workName ? `【作業名】${item.workName}${item.workCategory ? ` (区分: ${item.workCategory})` : ''}` : '',
+      item.contractNo ? `【契約No】${item.contractNo}` : '',
+      item.area ? `【地区】${item.area}` : '',
+      `【客先規則】${item.customerRules || 'なし'}`,
+      item.department ? `【部門】${item.department}` : '',
+      item.conditions ? `【条件/警告】${item.conditions}` : '',
+    ]
+      .filter(Boolean)
+      .join('\n');
+  }, []);
+
+  const findMatchingCalendarEvent = useCallback(
+    (
+      item: Pick<InspectionItem, 'eventId' | 'jobNo' | 'siteName' | 'assignedDate'>,
+      excludeEventIds?: Set<string>
+    ): CalendarEvent | undefined => {
+      if (!events || events.length === 0) return undefined;
+      const isAvailable = (ev: CalendarEvent) => !excludeEventIds || !excludeEventIds.has(ev.id);
+      const rawDate = (item.assignedDate || '').trim();
+      const itemDatePart = rawDate.includes('T') ? rawDate.split('T')[0] : rawDate;
+
+      // 1. eventId 完全一致
+      if (item.eventId) {
+        const byId = events.find((ev) => isAvailable(ev) && ev.id === item.eventId);
+        if (byId) return byId;
+      }
+
+      // 2. 作業No 一致（同日優先 → 全体）
+      if (item.jobNo) {
+        const jobTag = `【作業No】${item.jobNo}`;
+        if (itemDatePart) {
+          const byJobAndDate = events.find(
+            (ev) =>
+              isAvailable(ev) &&
+              ev.memo &&
+              ev.memo.includes(jobTag) &&
+              getLocalDateStr(ev.start) === itemDatePart
+          );
+          if (byJobAndDate) return byJobAndDate;
+        }
+        const byJob = events.find((ev) => isAvailable(ev) && ev.memo && ev.memo.includes(jobTag));
+        if (byJob) return byJob;
+      }
+
+      // 3. 点検種別 + 同日(JST) + 現場名一致（description欠損で迷子になった予定も確実に特定）
+      if (itemDatePart) {
+        const byDateAndTitle = events.find(
+          (ev) =>
+            isAvailable(ev) &&
+            ev.type === 'inspection' &&
+            getLocalDateStr(ev.start) === itemDatePart &&
+            ev.title === item.siteName
+        );
+        if (byDateAndTitle) return byDateAndTitle;
+      }
+
+      // 4. 対象年月内の点検種別 + 現場名一致（参加メンバー欠損の迷子予定を優先）
+      const byMonthOrphan = events.find(
+        (ev) =>
+          isAvailable(ev) &&
+          ev.type === 'inspection' &&
+          getLocalDateStr(ev.start).startsWith(targetYearMonth) &&
+          ev.title === item.siteName &&
+          (!ev.attendees || ev.attendees.length === 0)
+      );
+      if (byMonthOrphan) return byMonthOrphan;
+
+      return undefined;
+    },
+    [events, targetYearMonth]
+  );
+
+  // ------------------------------------------
   // 確定済み点検予定の再配置・時間変更に伴うカレンダー予定の自動同期
+  // ※ description(JSON)欠落によるattendees・memo消失を防ぐため必ず onUpdateEvent 経由で更新する
   // ------------------------------------------
   const syncCalendarEventForMovedItem = useCallback((
     updatedItem: InspectionItem,
@@ -1115,14 +1199,7 @@ export function InspectionScheduler({
   ) => {
     if (!events || events.length === 0) return;
 
-    // 該当するカレンダーイベントを特定
-    const matchedEvent = events.find((ev) => {
-      if (updatedItem.eventId && ev.id === updatedItem.eventId) return true;
-      if (updatedItem.jobNo && ev.memo && ev.memo.includes(`【作業No】${updatedItem.jobNo}`)) return true;
-      if (ev.title === updatedItem.siteName) return true;
-      return false;
-    });
-
+    const matchedEvent = findMatchingCalendarEvent(updatedItem);
     if (!matchedEvent) return;
 
     const resolvedTimes = resolveCalendarTimesForItem(updatedItem);
@@ -1132,32 +1209,25 @@ export function InspectionScheduler({
     const safeStartIso = ensureJstIsoString(`${newDateKey}T${startH}:00`);
     const safeEndIso = ensureJstIsoString(`${newDateKey}T${endH}:00`);
 
+    const resolvedAttendees =
+      matchedEvent.attendees && matchedEvent.attendees.length > 0
+        ? matchedEvent.attendees
+        : updatedItem.assignedUsers && updatedItem.assignedUsers.length > 0
+        ? updatedItem.assignedUsers
+        : [currentUser];
+
     const updatedEvent: CalendarEvent = {
       ...matchedEvent,
       start: safeStartIso,
       end: safeEndIso,
+      attendees: resolvedAttendees,
       updatedAt: new Date().toISOString(),
     };
 
     if (onUpdateEvent) {
-      onUpdateEvent(updatedEvent);
+      void onUpdateEvent(updatedEvent);
     }
-
-    // サーバーAPIへも直接PUTして永続同期
-    fetch(`${API_BASE_URL}/events/${matchedEvent.id}`, {
-      method: 'PUT',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        ...matchedEvent,
-        startAt: safeStartIso,
-        endAt: safeEndIso,
-        start: safeStartIso,
-        end: safeEndIso,
-      }),
-    }).catch((err) => {
-      console.warn('[InspectionScheduler] Failed to sync updated event to server:', err);
-    });
-  }, [events, onUpdateEvent]);
+  }, [events, findMatchingCalendarEvent, onUpdateEvent, currentUser]);
 
   // ------------------------------------------
   // 時間帯区分（時間指定 / 未定 / AM / PM）＆ 30分刻み時間更新ハンドラー
@@ -1598,46 +1668,78 @@ export function InspectionScheduler({
       setCurrentStep('assign_date');
       setPendingExcelImport(null);
 
-      // 既にカレンダーへ確定登録済みの予定があれば、メモ内の【作業No】も新しい番号へ同期更新
+      // 既にカレンダーへ確定登録済みの予定があれば、メモ内の【作業No】も新しい番号へ安全に同期更新
+      // ※ description(JSON)欠落を防ぐため生PUTは使わず、スリム予定は完全詳細を取得した上で onUpdateEvent へ一本化
       let syncedCalendarCount = 0;
-      if (plan.calendarEventUpdates.length > 0 && events && events.length > 0) {
+      if (plan.calendarEventUpdates.length > 0 && events && events.length > 0 && onUpdateEvent) {
+        const usedIds = new Set<string>();
         for (const upd of plan.calendarEventUpdates) {
-          const matchedEvent = events.find((ev) =>
-            (upd.eventId && ev.id === upd.eventId) ||
-            (upd.oldJobNo && ev.memo && ev.memo.includes(`【作業No】${upd.oldJobNo}`) && ev.title === upd.siteName) ||
-            (upd.oldJobNo && ev.memo && ev.memo.includes(`【作業No】${upd.oldJobNo}`))
+          const itemAfterReplace = plan.updatedItems.find(
+            (it) => it.jobNo === upd.newJobNo && it.siteName === upd.siteName
+          );
+          const matchedEvent = events.find(
+            (ev) =>
+              !usedIds.has(ev.id) &&
+              ((upd.eventId && ev.id === upd.eventId) ||
+                (upd.oldJobNo && ev.memo && ev.memo.includes(`【作業No】${upd.oldJobNo}`) && ev.title === upd.siteName) ||
+                (upd.oldJobNo && ev.memo && ev.memo.includes(`【作業No】${upd.oldJobNo}`)) ||
+                (itemAfterReplace?.assignedDate &&
+                  ev.type === 'inspection' &&
+                  getLocalDateStr(ev.start) === itemAfterReplace.assignedDate.split('T')[0] &&
+                  ev.title === upd.siteName))
           );
           if (!matchedEvent) continue;
+          usedIds.add(matchedEvent.id);
 
-          const prevMemo = matchedEvent.memo || '';
-          const nextMemo = prevMemo.includes(`【作業No】${upd.oldJobNo}`)
-            ? prevMemo.replace(`【作業No】${upd.oldJobNo}`, `【作業No】${upd.newJobNo}`)
-            : `【作業No】${upd.newJobNo}\n${prevMemo}`;
+          // スリム一覧から取得された予定は完全なメモ・添付ファイルを復元してから作業Noを置換
+          let baseMemo = matchedEvent.memo || '';
+          let baseAttachments = matchedEvent.attachments || [];
+          let baseUrl = matchedEvent.url;
+          if (matchedEvent.isSlim) {
+            const fullDetail = await fetchFullEventDetail(matchedEvent.id, matchedEvent);
+            if (fullDetail) {
+              baseMemo = fullDetail.memo;
+              baseAttachments = fullDetail.attachments;
+              baseUrl = fullDetail.url ?? matchedEvent.url;
+            }
+          }
 
-          if (nextMemo !== prevMemo) {
+          let nextMemo: string;
+          if (!baseMemo.trim() && itemAfterReplace) {
+            nextMemo = buildInspectionEventMemo(itemAfterReplace);
+          } else if (baseMemo.includes(`【作業No】${upd.oldJobNo}`)) {
+            nextMemo = baseMemo.replace(`【作業No】${upd.oldJobNo}`, `【作業No】${upd.newJobNo}`);
+          } else if (baseMemo.includes(`【作業No】${upd.newJobNo}`)) {
+            nextMemo = baseMemo;
+          } else {
+            nextMemo = `【作業No】${upd.newJobNo}\n${baseMemo}`;
+          }
+
+          const resolvedAttendees =
+            matchedEvent.attendees && matchedEvent.attendees.length > 0
+              ? matchedEvent.attendees
+              : itemAfterReplace?.assignedUsers && itemAfterReplace.assignedUsers.length > 0
+              ? itemAfterReplace.assignedUsers
+              : [currentUser];
+
+          const needsUpdate =
+            nextMemo !== baseMemo ||
+            !matchedEvent.attendees ||
+            matchedEvent.attendees.length === 0;
+
+          if (needsUpdate) {
             const updatedEvent: CalendarEvent = {
               ...matchedEvent,
               memo: nextMemo,
+              attachments: baseAttachments,
+              url: baseUrl,
+              attendees: resolvedAttendees,
+              createdBy: matchedEvent.createdBy || { ...currentUser, name: '点検登録' },
+              isSlim: false,
               updatedAt: new Date().toISOString(),
             };
+            await onUpdateEvent(updatedEvent);
             syncedCalendarCount += 1;
-            if (onUpdateEvent) {
-              onUpdateEvent(updatedEvent);
-            }
-            fetch(`${API_BASE_URL}/events/${matchedEvent.id}`, {
-              method: 'PUT',
-              headers: {
-                'Content-Type': 'application/json',
-                Accept: 'application/json',
-              },
-              body: JSON.stringify({
-                ...updatedEvent,
-                memo: nextMemo,
-                updatedAt: updatedEvent.updatedAt,
-              }),
-            }).catch((err) => {
-              console.warn('[InspectionScheduler] Failed to sync replaced jobNo to calendar event:', err);
-            });
           }
         }
       }
@@ -1961,24 +2063,11 @@ export function InspectionScheduler({
       cancelText: 'キャンセル',
       type: 'warning',
       onConfirm: () => {
-        // カレンダーイベントの連動削除
-        if (targetItem.eventId && onDeleteEvent) {
-          onDeleteEvent(targetItem.eventId);
-        } else {
-          const matched = events.find((ev) => 
-            (targetItem.eventId && ev.id === targetItem.eventId) ||
-            (targetItem.jobNo && ev.memo && ev.memo.includes(`【作業No】${targetItem.jobNo}`)) ||
-            ev.title === targetItem.siteName
-          );
-          if (matched && onDeleteEvent) {
-            onDeleteEvent(matched.id);
-          }
-        }
-
-        if (targetItem.eventId) {
-          fetch(`${API_BASE_URL}/events/${targetItem.eventId}`, {
-            method: 'DELETE',
-          }).catch(() => {});
+        // カレンダーイベントの連動削除（正規の onDeleteEvent 経由で一元削除）
+        const matched = findMatchingCalendarEvent(targetItem);
+        const deleteTargetId = matched?.id || targetItem.eventId;
+        if (deleteTargetId && onDeleteEvent) {
+          onDeleteEvent(deleteTargetId);
         }
 
         setItems((prev) =>
@@ -2283,28 +2372,16 @@ export function InspectionScheduler({
             ? currentUsers.filter((u) => u.id !== userId)
             : [...currentUsers, targetUser];
 
-          // 確定済みアイテムならカレンダーイベントの参加メンバーも即座に同期更新
-          if (i.status === 'registered' && events && events.length > 0) {
-            const matchedEvent = events.find((ev) => 
-              (i.eventId && ev.id === i.eventId) ||
-              (i.jobNo && ev.memo && ev.memo.includes(`【作業No】${i.jobNo}`)) ||
-              ev.title === i.siteName
-            );
+          // 確定済みアイテムならカレンダーイベントの参加メンバーも即座に同期更新（onUpdateEvent へ一本化）
+          if (i.status === 'registered' && events && events.length > 0 && onUpdateEvent) {
+            const matchedEvent = findMatchingCalendarEvent(i);
             if (matchedEvent) {
               const updatedEv: CalendarEvent = {
                 ...matchedEvent,
                 attendees: nextUsers.length > 0 ? nextUsers : [currentUser],
                 updatedAt: new Date().toISOString(),
               };
-              if (onUpdateEvent) onUpdateEvent(updatedEv);
-              fetch(`${API_BASE_URL}/events/${matchedEvent.id}`, {
-                method: 'PUT',
-                headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify({
-                  ...matchedEvent,
-                  attendees: nextUsers.length > 0 ? nextUsers : [currentUser],
-                }),
-              }).catch(() => {});
+              void onUpdateEvent(updatedEv);
             }
           }
 
@@ -2320,30 +2397,21 @@ export function InspectionScheduler({
     if (batchUserIds.length === 0) return;
     const selectedUsers = allUsers.filter((u) => batchUserIds.includes(u.id));
 
+    const eventsToUpdate: CalendarEvent[] = [];
+    const usedIds = new Set<string>();
+
     setItems((prev) =>
       prev.map((i) => {
         if (i.status === 'placed' || (i.status === 'registered' && !isItemReportLocked(i))) {
           if (i.status === 'registered' && events && events.length > 0) {
-            const matchedEvent = events.find((ev) => 
-              (i.eventId && ev.id === i.eventId) ||
-              (i.jobNo && ev.memo && ev.memo.includes(`【作業No】${i.jobNo}`)) ||
-              ev.title === i.siteName
-            );
+            const matchedEvent = findMatchingCalendarEvent(i, usedIds);
             if (matchedEvent) {
-              const updatedEv: CalendarEvent = {
+              usedIds.add(matchedEvent.id);
+              eventsToUpdate.push({
                 ...matchedEvent,
                 attendees: selectedUsers,
                 updatedAt: new Date().toISOString(),
-              };
-              if (onUpdateEvent) onUpdateEvent(updatedEv);
-              fetch(`${API_BASE_URL}/events/${matchedEvent.id}`, {
-                method: 'PUT',
-                headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify({
-                  ...matchedEvent,
-                  attendees: selectedUsers,
-                }),
-              }).catch(() => {});
+              });
             }
           }
           return { ...i, assignedUsers: selectedUsers };
@@ -2351,6 +2419,14 @@ export function InspectionScheduler({
         return i;
       })
     );
+
+    if (eventsToUpdate.length > 0 && onUpdateEvent) {
+      void (async () => {
+        for (const updatedEv of eventsToUpdate) {
+          await onUpdateEvent(updatedEv);
+        }
+      })();
+    }
   };
 
   // 確定登録（CalendarEventへ変換・反映し、該当アイテムをregisteredとして下書き保存）
@@ -2458,6 +2534,241 @@ export function InspectionScheduler({
     saveDraftDirect(activeDraftKey, updatedItems, 'assign_date');
     setCompletedCount(createdEvents.length);
     setCurrentStep('completed');
+  };
+
+  // ------------------------------------------
+  // 確定済み点検予定 ↔ カレンダー整合チェック＆迷子予定（参加メンバー・メモ欠損）の一括修復
+  // ------------------------------------------
+  const [isRepairModalOpen, setIsRepairModalOpen] = useState(false);
+  const [isRepairingCalendar, setIsRepairingCalendar] = useState(false);
+  const [repairProgress, setRepairProgress] = useState<{ done: number; total: number } | null>(null);
+
+  type CalendarRepairReason = 'missing_attendees' | 'missing_memo' | 'missing_event';
+  interface CalendarRepairCandidate {
+    item: InspectionItem;
+    matchedEvent?: CalendarEvent;
+    reason: CalendarRepairReason;
+    resolvedAttendees: User[];
+    usedFallbackCurrentUser: boolean;
+  }
+
+  const calendarRepairCandidates = useMemo<CalendarRepairCandidate[]>(() => {
+    const registeredItems = officeFilteredItems.filter(
+      (i) => i.status === 'registered' && Boolean(i.assignedDate)
+    );
+    if (registeredItems.length === 0) return [];
+
+    const usedEventIds = new Set<string>();
+    const results: CalendarRepairCandidate[] = [];
+
+    const resolveLatestUsers = (assigned?: User[]): { users: User[]; usedFallback: boolean } => {
+      if (assigned && assigned.length > 0) {
+        const mapped = assigned.map((au) => allUsers.find((u) => u.id === au.id) || au);
+        return { users: mapped, usedFallback: false };
+      }
+      return { users: [currentUser], usedFallback: true };
+    };
+
+    for (const item of registeredItems) {
+      const matchedEvent = findMatchingCalendarEvent(item, usedEventIds);
+      if (matchedEvent) {
+        usedEventIds.add(matchedEvent.id);
+      }
+
+      const { users: resolvedAttendees, usedFallback } = resolveLatestUsers(item.assignedUsers);
+
+      if (!matchedEvent) {
+        results.push({
+          item,
+          reason: 'missing_event',
+          resolvedAttendees,
+          usedFallbackCurrentUser: usedFallback,
+        });
+        continue;
+      }
+
+      const hasAttendees = Array.isArray(matchedEvent.attendees) && matchedEvent.attendees.length > 0;
+      if (!hasAttendees) {
+        results.push({
+          item,
+          matchedEvent,
+          reason: 'missing_attendees',
+          resolvedAttendees,
+          usedFallbackCurrentUser: usedFallback,
+        });
+        continue;
+      }
+
+      const memoText = (matchedEvent.memo || '').trim();
+      const isMemoEmpty = !memoText && (!matchedEvent.isSlim || !matchedEvent.hasMemo);
+      const isJobNoMissing =
+        Boolean(item.jobNo) &&
+        !isDummyJobNo(item.jobNo) &&
+        !memoText.includes(item.jobNo) &&
+        (!matchedEvent.isSlim || memoText.length < 110);
+
+      if (isMemoEmpty || isJobNoMissing) {
+        results.push({
+          item,
+          matchedEvent,
+          reason: 'missing_memo',
+          resolvedAttendees,
+          usedFallbackCurrentUser: usedFallback,
+        });
+      }
+    }
+
+    return results.sort((a, b) =>
+      (a.item.assignedDate || '').localeCompare(b.item.assignedDate || '')
+    );
+  }, [officeFilteredItems, findMatchingCalendarEvent, allUsers, currentUser]);
+
+  const repairSummaryCounts = useMemo(() => {
+    let missingAttendees = 0;
+    let missingMemo = 0;
+    let missingEvent = 0;
+    for (const c of calendarRepairCandidates) {
+      if (c.reason === 'missing_attendees') missingAttendees += 1;
+      else if (c.reason === 'missing_memo') missingMemo += 1;
+      else missingEvent += 1;
+    }
+    return { missingAttendees, missingMemo, missingEvent };
+  }, [calendarRepairCandidates]);
+
+  const handleRunCalendarRepair = async () => {
+    if (isRepairingCalendar || calendarRepairCandidates.length === 0) return;
+    setIsRepairingCalendar(true);
+    const snapshot = [...calendarRepairCandidates];
+    setRepairProgress({ done: 0, total: snapshot.length });
+
+    let repairedExistingCount = 0;
+    const eventsToRecreate: CalendarEvent[] = [];
+    const repairedEventIdByItemId = new Map<string, string>();
+
+    try {
+      for (let idx = 0; idx < snapshot.length; idx += 1) {
+        const cand = snapshot[idx];
+        const { item, matchedEvent, resolvedAttendees } = cand;
+
+        if (matchedEvent && onUpdateEvent) {
+          let baseMemo = matchedEvent.memo || '';
+          let baseAttachments = matchedEvent.attachments || [];
+          let baseUrl = matchedEvent.url;
+
+          if (matchedEvent.isSlim && matchedEvent.hasMemo) {
+            const fullDetail = await fetchFullEventDetail(matchedEvent.id, matchedEvent);
+            if (fullDetail) {
+              baseMemo = fullDetail.memo;
+              baseAttachments = fullDetail.attachments;
+              baseUrl = fullDetail.url ?? matchedEvent.url;
+            }
+          }
+
+          let nextMemo: string;
+          if (!baseMemo.trim() || !baseMemo.includes('【作業No】')) {
+            nextMemo = buildInspectionEventMemo(item);
+          } else if (item.jobNo && !baseMemo.includes(`【作業No】${item.jobNo}`)) {
+            nextMemo = baseMemo.replace(/【作業No】[^\r\n]*/, `【作業No】${item.jobNo}`);
+          } else {
+            nextMemo = baseMemo;
+          }
+
+          const finalAttendees =
+            matchedEvent.attendees && matchedEvent.attendees.length > 0
+              ? matchedEvent.attendees
+              : resolvedAttendees;
+
+          const repairedEvent: CalendarEvent = {
+            ...matchedEvent,
+            title: matchedEvent.title || item.siteName,
+            type: 'inspection',
+            location: matchedEvent.location || item.address || '',
+            memo: nextMemo,
+            attachments: baseAttachments,
+            url: baseUrl,
+            attendees: finalAttendees,
+            createdBy: matchedEvent.createdBy || { ...currentUser, name: '点検登録' },
+            createdViaInspection: true,
+            isSlim: false,
+            updatedAt: new Date().toISOString(),
+          };
+
+          await onUpdateEvent(repairedEvent);
+          repairedEventIdByItemId.set(item.id, matchedEvent.id);
+          repairedExistingCount += 1;
+        } else {
+          // カレンダー上に予定自体が存在しない場合は確定登録と同形式で再作成
+          const rawDate = (item.assignedDate || '').trim();
+          const datePart = rawDate.includes('T') ? rawDate.split('T')[0] : rawDate;
+          const resolvedTimes = resolveCalendarTimesForItem(item);
+          const rawStart = (resolvedTimes.startTime || '09:00').trim();
+          const [sh, sm] = rawStart.includes(':') ? rawStart.split(':') : ['09', '00'];
+          const startTime = `${String(Number(sh) || 9).padStart(2, '0')}:${String(Number(sm) || 0).padStart(2, '0')}`;
+          const rawEnd = (resolvedTimes.endTime || '10:00').trim();
+          const [eh, em] = rawEnd.includes(':') ? rawEnd.split(':') : ['10', '00'];
+          const endTime = `${String(Number(eh) || 10).padStart(2, '0')}:${String(Number(em) || 0).padStart(2, '0')}`;
+
+          const startDateObj = new Date(`${datePart}T${startTime}:00+09:00`);
+          const endDateObj = new Date(`${datePart}T${endTime}:00+09:00`);
+          const startIso = !isNaN(startDateObj.getTime())
+            ? startDateObj.toISOString()
+            : `${datePart}T${startTime}:00+09:00`;
+          const endIso = !isNaN(endDateObj.getTime())
+            ? endDateObj.toISOString()
+            : `${datePart}T${endTime}:00+09:00`;
+
+          const eventId = `evt_insp_repair_${Date.now()}_${Math.random().toString(36).substring(2, 7)}`;
+          eventsToRecreate.push({
+            id: eventId,
+            title: item.siteName,
+            start: startIso,
+            end: endIso,
+            type: 'inspection',
+            location: item.address,
+            memo: buildInspectionEventMemo(item),
+            attendees: resolvedAttendees,
+            createdBy: {
+              ...currentUser,
+              name: '点検登録',
+            },
+            createdViaInspection: true,
+            isGoogleSynced: false,
+            status: 'published',
+            targetYearMonth,
+            draftSavedAt: new Date().toISOString(),
+            createdAt: new Date().toISOString(),
+          });
+        }
+
+        setRepairProgress({ done: idx + 1, total: snapshot.length });
+      }
+
+      if (eventsToRecreate.length > 0) {
+        onAddEvents(eventsToRecreate);
+      }
+
+      if (repairedEventIdByItemId.size > 0) {
+        const nextItems = items.map((it) => {
+          const realEvId = repairedEventIdByItemId.get(it.id);
+          return realEvId && it.eventId !== realEvId ? { ...it, eventId: realEvId } : it;
+        });
+        setItems(nextItems);
+        await saveDraftDirect(activeDraftKey, nextItems, 'assign_date');
+      }
+
+      setIsRepairModalOpen(false);
+      const parts: string[] = [];
+      if (repairedExistingCount > 0) parts.push(`既存予定の復元 ${repairedExistingCount}件`);
+      if (eventsToRecreate.length > 0) parts.push(`未存在予定の再登録 ${eventsToRecreate.length}件`);
+      setCopySuccessToast(`カレンダー予定を修復しました（${parts.join('／')}）。カレンダー画面へ反映されます。`);
+      setTimeout(() => setCopySuccessToast(null), 6000);
+    } catch (err) {
+      console.error('[InspectionScheduler] Calendar repair failed:', err);
+      alert('カレンダー修復中にエラーが発生しました。通信状況をご確認のうえ再度お試しください。');
+    } finally {
+      setIsRepairingCalendar(false);
+      setRepairProgress(null);
+    }
   };
 
   // ------------------------------------------
@@ -3087,6 +3398,43 @@ export function InspectionScheduler({
             className="text-emerald-200 hover:text-white p-0.5"
           >
             ✕
+          </button>
+        </div>
+      )}
+
+      {/* 確定済カレンダー予定の迷子（参加メンバー欠損）・未反映 自動検知＆修復バナー */}
+      {calendarRepairCandidates.length > 0 && (
+        <div className="bg-rose-50 border border-rose-300 rounded-2xl p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-xs shadow-2xs">
+          <div className="flex items-start sm:items-center gap-3">
+            <div className="w-9 h-9 rounded-xl bg-rose-600 text-white flex items-center justify-center font-bold shrink-0 shadow-xs">
+              <AlertTriangle className="w-5 h-5" />
+            </div>
+            <div>
+              <div className="font-bold text-rose-950 text-sm flex flex-wrap items-center gap-2">
+                <span>
+                  確定済の点検予定のうち {calendarRepairCandidates.length}件 がカレンダー上でメンバー欠損または未反映になっています
+                </span>
+              </div>
+              <p className="text-rose-800 text-xs mt-0.5 flex flex-wrap items-center gap-x-3 gap-y-0.5">
+                {repairSummaryCounts.missingAttendees > 0 && (
+                  <span>・参加メンバー欠損（迷子）: <strong>{repairSummaryCounts.missingAttendees}件</strong></span>
+                )}
+                {repairSummaryCounts.missingMemo > 0 && (
+                  <span>・メモ/作業No欠損: <strong>{repairSummaryCounts.missingMemo}件</strong></span>
+                )}
+                {repairSummaryCounts.missingEvent > 0 && (
+                  <span>・カレンダー未存在: <strong>{repairSummaryCounts.missingEvent}件</strong></span>
+                )}
+              </p>
+            </div>
+          </div>
+          <button
+            type="button"
+            onClick={() => setIsRepairModalOpen(true)}
+            className="inline-flex items-center justify-center gap-1.5 px-4 py-2 bg-rose-600 hover:bg-rose-700 text-white font-bold rounded-xl shadow-xs transition-colors cursor-pointer shrink-0 whitespace-nowrap"
+          >
+            <RefreshCw className="w-3.5 h-3.5" />
+            <span>修復内容を確認・一括復元</span>
           </button>
         </div>
       )}
@@ -7019,6 +7367,156 @@ export function InspectionScheduler({
                     <Check className="w-4 h-4" />
                   )}
                   <span>{pendingCrmPdfImport.items.length}件を取り込んで保存</span>
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* 確定済カレンダー予定 一括修復プレビューモーダル */}
+      {isRepairModalOpen && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-900/50 backdrop-blur-xs"
+          onClick={() => !isRepairingCalendar && setIsRepairModalOpen(false)}
+        >
+          <div
+            className="bg-white rounded-2xl max-w-3xl w-full max-h-[88vh] flex flex-col shadow-2xl border border-slate-200 overflow-hidden"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="px-5 py-4 bg-rose-50 border-b border-rose-200 flex items-center justify-between shrink-0">
+              <div>
+                <h3 className="font-bold text-rose-950 text-sm flex items-center gap-2">
+                  <AlertTriangle className="w-4 h-4 text-rose-600" />
+                  <span>確定済カレンダー予定の一括修復（{targetYearMonth}）</span>
+                </h3>
+                <p className="text-[11px] text-rose-800 mt-0.5">
+                  点検予定管理に保持されている担当メンバー・作業No・現場情報をもとに、カレンダー上の迷子予定・未反映予定を復元します（既存予定は重複作成せず元の予定を上書き修復します）。
+                </p>
+              </div>
+              <button
+                type="button"
+                disabled={isRepairingCalendar}
+                onClick={() => setIsRepairModalOpen(false)}
+                className="p-1.5 text-rose-400 hover:text-rose-700 rounded-lg cursor-pointer disabled:opacity-40"
+              >
+                ✕
+              </button>
+            </div>
+
+            <div className="px-5 py-3 bg-slate-50 border-b border-slate-200 flex flex-wrap items-center gap-2 text-xs shrink-0">
+              <span className="px-2.5 py-1 rounded-lg bg-white border border-slate-200 font-bold text-slate-700">
+                修復対象: {calendarRepairCandidates.length}件
+              </span>
+              {repairSummaryCounts.missingAttendees > 0 && (
+                <span className="px-2.5 py-1 rounded-lg bg-rose-100 text-rose-800 font-bold">
+                  参加メンバー欠損: {repairSummaryCounts.missingAttendees}件
+                </span>
+              )}
+              {repairSummaryCounts.missingMemo > 0 && (
+                <span className="px-2.5 py-1 rounded-lg bg-amber-100 text-amber-800 font-bold">
+                  メモ/作業No欠損: {repairSummaryCounts.missingMemo}件
+                </span>
+              )}
+              {repairSummaryCounts.missingEvent > 0 && (
+                <span className="px-2.5 py-1 rounded-lg bg-indigo-100 text-indigo-800 font-bold">
+                  カレンダー未存在（再登録）: {repairSummaryCounts.missingEvent}件
+                </span>
+              )}
+            </div>
+
+            <div className="flex-1 overflow-y-auto p-4">
+              <table className="w-full text-xs text-left border-collapse">
+                <thead>
+                  <tr className="bg-slate-50 border-b border-slate-200 text-[11px] font-bold text-slate-600">
+                    <th className="py-2 px-2.5 whitespace-nowrap">点検日</th>
+                    <th className="py-2 px-2.5 whitespace-nowrap">状態</th>
+                    <th className="py-2 px-2.5 whitespace-nowrap">作業No</th>
+                    <th className="py-2 px-2.5">現場名</th>
+                    <th className="py-2 px-2.5">復元する参加メンバー</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-100">
+                  {calendarRepairCandidates.map((c) => (
+                    <tr key={c.item.id} className="hover:bg-slate-50">
+                      <td className="py-2 px-2.5 whitespace-nowrap font-mono text-slate-700">
+                        {(c.item.assignedDate || '').split('T')[0]}
+                      </td>
+                      <td className="py-2 px-2.5 whitespace-nowrap">
+                        {c.reason === 'missing_attendees' ? (
+                          <span className="px-2 py-0.5 rounded-md text-[10px] font-bold bg-rose-100 text-rose-800">
+                            メンバー欠損
+                          </span>
+                        ) : c.reason === 'missing_memo' ? (
+                          <span className="px-2 py-0.5 rounded-md text-[10px] font-bold bg-amber-100 text-amber-800">
+                            メモ欠損
+                          </span>
+                        ) : (
+                          <span className="px-2 py-0.5 rounded-md text-[10px] font-bold bg-indigo-100 text-indigo-800">
+                            未存在（再作成）
+                          </span>
+                        )}
+                      </td>
+                      <td className="py-2 px-2.5 whitespace-nowrap font-mono text-slate-600">
+                        {c.item.jobNo || '—'}
+                      </td>
+                      <td className="py-2 px-2.5 font-bold text-slate-800">
+                        {c.item.siteName}
+                      </td>
+                      <td className="py-2 px-2.5 text-slate-700">
+                        <div className="flex flex-wrap items-center gap-1">
+                          {c.resolvedAttendees.map((u) => (
+                            <span
+                              key={u.id}
+                              className="px-1.5 py-0.5 rounded bg-slate-100 text-[11px] font-medium text-slate-700 whitespace-nowrap"
+                            >
+                              {u.name}
+                            </span>
+                          ))}
+                          {c.usedFallbackCurrentUser && (
+                            <span className="text-[10px] text-amber-700">
+                              (担当未設定のため操作ユーザー適用)
+                            </span>
+                          )}
+                        </div>
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+
+            <div className="px-5 py-3.5 bg-slate-50 border-t border-slate-200 flex flex-wrap items-center justify-between gap-3 shrink-0">
+              <div className="text-[11px] text-slate-500">
+                {repairProgress
+                  ? `修復中... ${repairProgress.done} / ${repairProgress.total} 件を保存しています`
+                  : '※ 修復完了後、カレンダー画面に対象メンバーの点検予定が再表示されます。'}
+              </div>
+              <div className="flex items-center gap-2 shrink-0">
+                <button
+                  type="button"
+                  disabled={isRepairingCalendar}
+                  onClick={() => setIsRepairModalOpen(false)}
+                  className="px-4 py-2 text-xs font-bold text-slate-600 bg-white hover:bg-slate-100 border border-slate-200 rounded-xl cursor-pointer disabled:opacity-50 whitespace-nowrap"
+                >
+                  キャンセル
+                </button>
+                <button
+                  type="button"
+                  disabled={isRepairingCalendar || calendarRepairCandidates.length === 0}
+                  onClick={handleRunCalendarRepair}
+                  className="px-5 py-2 text-xs font-bold bg-rose-600 hover:bg-rose-700 text-white rounded-xl shadow-xs flex items-center gap-2 cursor-pointer disabled:opacity-50 whitespace-nowrap"
+                >
+                  {isRepairingCalendar ? (
+                    <Loader2 className="w-4 h-4 animate-spin" />
+                  ) : (
+                    <Check className="w-4 h-4" />
+                  )}
+                  <span>
+                    {isRepairingCalendar && repairProgress
+                      ? `修復中 (${repairProgress.done}/${repairProgress.total})`
+                      : `${calendarRepairCandidates.length}件を一括修復する`}
+                  </span>
                 </button>
               </div>
             </div>

@@ -3850,11 +3850,18 @@ export default function App() {
     scope: RecurrenceActionScope = 'all',
     originalInstanceDate?: string
   ) => {
-    const originalEvents = [...events];
+    const baseEvents = eventsRef.current.length > 0 ? eventsRef.current : events;
+    const originalEvents = [...baseEvents];
 
-    // 繰り返しスコープに応じた分割・更新プランを生成
-    const plan = planRecurrenceSave(events, updatedEvent, scope, originalInstanceDate || updatedEvent.instanceDate);
+    // 繰り返しスコープに応じた分割・更新プランを生成（連続呼び出し時も最新 eventsRef を基準にする）
+    const plan = planRecurrenceSave(
+      baseEvents,
+      updatedEvent,
+      scope,
+      originalInstanceDate || updatedEvent.instanceDate
+    );
     eventsFingerprintRef.current = '';
+    eventsRef.current = plan.updatedEvents;
     setEvents(plan.updatedEvents);
     if (userState?.id) {
       plan.toSave.forEach(ev => {
@@ -3863,14 +3870,19 @@ export default function App() {
       });
     }
 
-    // 保存中のバックグラウンドポーリングによる古いデータ上書きを防止
+    // 保存中のバックグラウンドポーリングによる古いデータ上書きを防止（複数件連続更新も安全にカウント）
+    pendingEventWritesRef.current += 1;
     isUpdatingCalendarEventsRef.current = true;
+    let savedOk = false;
 
     try {
       // 1. 更新/新規作成対象を保存
-      await Promise.all(
+      const responses = await Promise.all(
         plan.toSave.map(ev => saveEventToApi(ev, !originalEvents.some(oe => String(oe.id) === String(ev.id))))
       );
+      if (responses.some((r) => r && !r.ok)) {
+        throw new Error('Failed to save updated event to server');
+      }
 
       // 2. 削除対象を削除
       await Promise.all(
@@ -3879,14 +3891,21 @@ export default function App() {
         )
       );
 
-      // 保存完了後に強制リフレッシュ
-      await refetchEvents(usersList, true);
+      savedOk = true;
+      return true;
     } catch (err) {
       console.error('Failed to update event via API, rolling back:', err);
+      eventsRef.current = originalEvents;
       setEvents(originalEvents);
+      return false;
     } finally {
-      isUpdatingCalendarEventsRef.current = false;
+      pendingEventWritesRef.current = Math.max(0, pendingEventWritesRef.current - 1);
+      isUpdatingCalendarEventsRef.current = pendingEventWritesRef.current > 0;
       window.dispatchEvent(new CustomEvent('notifications_updated'));
+      if (savedOk && pendingEventWritesRef.current === 0) {
+        // 連続更新時は全件完了後に1回だけサーバーと再同期
+        scheduleBackgroundEventsRefetch(400);
+      }
     }
   };
 

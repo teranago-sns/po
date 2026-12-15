@@ -4,10 +4,10 @@
  * その日の何番目のバージョンかを示すデイリー番号 (#1, #2, ...) を更新してください。
  */
 export const APP_VERSION = {
-  version: '2026.12.15.2',
+  version: '2026.12.15.3',
   date: '2026-12-15',
-  releaseNumber: 2,
+  releaseNumber: 3,
   timeZone: 'Asia/Tokyo (JST)',
-  display: 'v2026.12.15 #2 (JST)',
-  description: '個人メールにアプリ全体の定期チェック機能（初期OFF・5分ごと選択／アクティブタブ限定・複数タブ重複防止・POP3排他制御・選択式新着トースト通知）を追加'
+  display: 'v2026.12.15 #3 (JST)',
+  description: '点検予定の確定済み更新時（作業No差し替え・日付/時間/担当者変更）に生PUTがdescription(JSON)を空上書きして参加メンバー・メモが消失しカレンダーで迷子になる不具合を修正し、迷子予定の自動検知・一括修復機能を追加'
 } as const;
