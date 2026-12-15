@@ -33,6 +33,8 @@ import {
   FileEdit,
   Settings,
   Filter,
+  Clock,
+  Bell,
 } from 'lucide-react';
 import { API_BASE_URL } from '../../config/api';
 import { AttachmentFile, CalendarEvent, EventType, User } from '../../types';
@@ -42,6 +44,8 @@ import {
   LocalSentMailRecord,
   MailAttachmentMeta,
   MailComposeSeed,
+  PersonalMailAutoCheckInterval,
+  PersonalMailAutoCheckPreferences,
   PersonalMailBodyPayload,
   PersonalMailExcludeRule,
   PersonalMailExcludeRuleDraft,
@@ -62,13 +66,21 @@ import {
   loadLocalMailMeta,
   loadLocalMails,
   loadLocalSentMails,
+  loadMailAutoCheckPreferences,
   loadMailSendPreferences,
   mergeSyncedHeaders,
   normalizeMailAddressList,
   patchLocalMailRecord,
   saveFetchedMailBody,
+  saveMailAutoCheckPreferences,
   saveMailSendPreferences,
 } from '../../utils/personalMailDb';
+import {
+  BackgroundMailCheckResult,
+  enterPersonalMailBusySection,
+  recordPersonalMailSyncedNow,
+  releasePersonalMailSyncLock,
+} from '../../utils/personalMailAutoCheck';
 import {
   buildRuleDraftFromMail,
   createMyMailExcludeRule,
@@ -266,9 +278,14 @@ export const PersonalMailView: React.FC<PersonalMailViewProps> = ({
   const [sendPrefs, setSendPrefs] = useState<PersonalMailSendPreferences>(() =>
     loadMailSendPreferences(String(currentUser.id))
   );
+  const [autoCheckPrefs, setAutoCheckPrefs] = useState<PersonalMailAutoCheckPreferences>(() =>
+    loadMailAutoCheckPreferences(String(currentUser.id))
+  );
   const [isPrefsModalOpen, setIsPrefsModalOpen] = useState(false);
   const [prefsDraftSignature, setPrefsDraftSignature] = useState('');
   const [prefsDraftAutoBcc, setPrefsDraftAutoBcc] = useState(true);
+  const [prefsDraftInterval, setPrefsDraftInterval] = useState<PersonalMailAutoCheckInterval>(0);
+  const [prefsDraftToastOnNew, setPrefsDraftToastOnNew] = useState(false);
 
   // 本文取得状態
   const [fetchingBodyUidl, setFetchingBodyUidl] = useState<string | null>(null);
@@ -523,6 +540,45 @@ export const PersonalMailView: React.FC<PersonalMailViewProps> = ({
     };
   }, [userId, accountId, account, impersonatorAdmin, fetchAndApplyServerFlags]);
 
+  // 定期チェック設定の同期およびバックグラウンド定期チェック完了時の画面即時反映
+  useEffect(() => {
+    setAutoCheckPrefs(loadMailAutoCheckPreferences(userId));
+
+    const handlePrefsUpdated = (e: Event) => {
+      const detail = (e as CustomEvent)?.detail;
+      if (detail?.userId === userId && detail?.prefs) {
+        setAutoCheckPrefs(detail.prefs);
+      } else {
+        setAutoCheckPrefs(loadMailAutoCheckPreferences(userId));
+      }
+    };
+
+    const handleBackgroundSynced = (e: Event) => {
+      const detail = (e as CustomEvent<BackgroundMailCheckResult>)?.detail;
+      if (!detail || detail.status !== 'ok') return;
+      if (detail.userId !== userId || detail.accountId !== accountId) return;
+      if (Array.isArray(detail.mergedMails)) {
+        setMails(detail.mergedMails);
+      }
+      if (detail.syncedAt) {
+        setLastSyncedAt(detail.syncedAt);
+      }
+      if (typeof detail.serverTotalCount === 'number') {
+        setServerTotalCount(detail.serverTotalCount);
+      }
+      if (typeof detail.unloadedServerCount === 'number') {
+        setUnloadedServerCount(detail.unloadedServerCount);
+      }
+    };
+
+    window.addEventListener('personal_mail_autocheck_prefs_updated', handlePrefsUpdated);
+    window.addEventListener('personal_mail_background_synced', handleBackgroundSynced);
+    return () => {
+      window.removeEventListener('personal_mail_autocheck_prefs_updated', handlePrefsUpdated);
+      window.removeEventListener('personal_mail_background_synced', handleBackgroundSynced);
+    };
+  }, [userId, accountId]);
+
   // 未読件数を親へ通知
   const visibleMails = useMemo(() => mails.filter((m) => !m.isHiddenLocally), [mails]);
   const unreadCount = useMemo(() => visibleMails.filter((m) => !m.isRead).length, [visibleMails]);
@@ -536,6 +592,7 @@ export const PersonalMailView: React.FC<PersonalMailViewProps> = ({
     if (!account || !accountId || impersonatorAdmin || isSyncing || isLoadingOlder) return;
     setIsSyncing(true);
     setSyncError(null);
+    enterPersonalMailBusySection();
     try {
       const knownUidls = mails.map((m) => m.uidl);
       const res = await fetch(`${API_BASE_URL}/personal-mail/me/sync-headers`, {
@@ -618,6 +675,8 @@ export const PersonalMailView: React.FC<PersonalMailViewProps> = ({
         pushMailFlagsToServer(autoExcludedFlags);
       }
 
+      recordPersonalMailSyncedNow(userId, accountId);
+
       if (newHeaders.length > 0) {
         if (autoExcludedFlags.length > 0) {
           showToast(
@@ -633,6 +692,7 @@ export const PersonalMailView: React.FC<PersonalMailViewProps> = ({
     } catch (err: any) {
       setSyncError(err?.message || 'メール同期中にエラーが発生しました。');
     } finally {
+      releasePersonalMailSyncLock();
       setIsSyncing(false);
     }
   }, [
@@ -654,6 +714,7 @@ export const PersonalMailView: React.FC<PersonalMailViewProps> = ({
     if (!account || !accountId || impersonatorAdmin || isSyncing || isLoadingOlder) return;
     setIsLoadingOlder(true);
     setSyncError(null);
+    enterPersonalMailBusySection();
     try {
       const knownUidls = mails.map((m) => m.uidl);
       // サーバー上に残っている保存済みメールのうち最古のものを基準にする（無ければ保存済み最古）
@@ -761,6 +822,7 @@ export const PersonalMailView: React.FC<PersonalMailViewProps> = ({
     } catch (err: any) {
       setSyncError(err?.message || '過去メールの読み込み中にエラーが発生しました。');
     } finally {
+      releasePersonalMailSyncLock();
       setIsLoadingOlder(false);
     }
   }, [account, accountId, impersonatorAdmin, isSyncing, isLoadingOlder, mails, userId, showToast, pushMailFlagsToServer]);
@@ -937,6 +999,7 @@ export const PersonalMailView: React.FC<PersonalMailViewProps> = ({
       if (!account || !accountId || impersonatorAdmin) return;
       setFetchingBodyUidl(mail.uidl);
       setBodyFetchError(null);
+      enterPersonalMailBusySection();
       try {
         const res = await fetch(`${API_BASE_URL}/personal-mail/me/message`, {
           method: 'POST',
@@ -990,6 +1053,7 @@ export const PersonalMailView: React.FC<PersonalMailViewProps> = ({
       } catch (err: any) {
         setBodyFetchError(err?.message || 'メール本文の読み込みに失敗しました。');
       } finally {
+        releasePersonalMailSyncLock();
         setFetchingBodyUidl((curr) => (curr === mail.uidl ? null : curr));
       }
     },
@@ -1228,19 +1292,32 @@ export const PersonalMailView: React.FC<PersonalMailViewProps> = ({
   const openPrefsModal = () => {
     setPrefsDraftSignature(sendPrefs.signature);
     setPrefsDraftAutoBcc(sendPrefs.autoBccSelfDefault);
+    setPrefsDraftInterval(autoCheckPrefs.intervalMinutes);
+    setPrefsDraftToastOnNew(autoCheckPrefs.showToastOnNewMail);
     setIsPrefsModalOpen(true);
   };
 
   const handleSaveSendPrefs = (e: React.FormEvent) => {
     e.preventDefault();
-    const next: PersonalMailSendPreferences = {
+    const nextSend: PersonalMailSendPreferences = {
       signature: prefsDraftSignature,
       autoBccSelfDefault: prefsDraftAutoBcc,
     };
-    saveMailSendPreferences(userId, next);
-    setSendPrefs(next);
+    const nextAutoCheck: PersonalMailAutoCheckPreferences = {
+      intervalMinutes: prefsDraftInterval,
+      showToastOnNewMail: prefsDraftInterval === 5 ? prefsDraftToastOnNew : false,
+    };
+    saveMailSendPreferences(userId, nextSend);
+    saveMailAutoCheckPreferences(userId, nextAutoCheck);
+    setSendPrefs(nextSend);
+    setAutoCheckPrefs(nextAutoCheck);
     setIsPrefsModalOpen(false);
-    showToast('success', '署名・送信設定を保存しました。');
+    showToast(
+      'success',
+      nextAutoCheck.intervalMinutes === 5
+        ? 'メール設定を保存しました（5分ごとの定期チェック ON）。'
+        : 'メール設定を保存しました。'
+    );
   };
 
   // 添付ファイル取得（プレビューまたはダウンロード）
@@ -1521,6 +1598,21 @@ export const PersonalMailView: React.FC<PersonalMailViewProps> = ({
               <span>サーバー上: {serverTotalCount}件</span>
             )}
             <span>端末保存: {visibleMails.length}件</span>
+            <button
+              type="button"
+              onClick={openPrefsModal}
+              className={`inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md text-[10px] font-bold transition-colors cursor-pointer whitespace-nowrap ${
+                autoCheckPrefs.intervalMinutes === 5
+                  ? 'bg-indigo-50 text-indigo-700 hover:bg-indigo-100'
+                  : 'bg-slate-100 text-slate-500 hover:bg-slate-200'
+              }`}
+              title="クリックして定期チェック・通知設定を変更"
+            >
+              <Clock className="w-3 h-3" />
+              <span>
+                定期チェック: {autoCheckPrefs.intervalMinutes === 5 ? '5分ごと' : 'OFF'}
+              </span>
+            </button>
           </div>
         </div>
 
@@ -1560,10 +1652,10 @@ export const PersonalMailView: React.FC<PersonalMailViewProps> = ({
             type="button"
             onClick={openPrefsModal}
             className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl text-xs font-bold text-slate-600 bg-slate-100 hover:bg-slate-200 transition-colors cursor-pointer whitespace-nowrap"
-            title="メール署名・自分宛て自動BCCの初期設定"
+            title="定期チェック・新着通知・メール署名・自分宛て自動BCCの設定"
           >
             <Settings className="w-3.5 h-3.5" />
-            <span className="hidden md:inline">送信設定</span>
+            <span className="hidden md:inline">メール設定</span>
           </button>
           <button
             type="button"
@@ -2733,13 +2825,13 @@ export const PersonalMailView: React.FC<PersonalMailViewProps> = ({
           onClick={() => setIsPrefsModalOpen(false)}
         >
           <div
-            className="bg-white rounded-2xl max-w-md w-full shadow-2xl border border-slate-200 overflow-hidden"
+            className="bg-white rounded-2xl max-w-md w-full shadow-2xl border border-slate-200 overflow-hidden max-h-[92vh] flex flex-col"
             onClick={(e) => e.stopPropagation()}
           >
-            <div className="px-5 py-3.5 bg-slate-50 border-b border-slate-200 flex items-center justify-between">
+            <div className="px-5 py-3.5 bg-slate-50 border-b border-slate-200 flex items-center justify-between shrink-0">
               <h4 className="font-bold text-slate-900 text-sm flex items-center gap-2">
                 <Settings className="w-4 h-4 text-indigo-600" />
-                メール署名・送信設定
+                メール設定（定期チェック・通知・送信）
               </h4>
               <button
                 type="button"
@@ -2749,7 +2841,67 @@ export const PersonalMailView: React.FC<PersonalMailViewProps> = ({
                 <X className="w-4 h-4" />
               </button>
             </div>
-            <form onSubmit={handleSaveSendPrefs} className="p-5 space-y-4 text-xs">
+            <form onSubmit={handleSaveSendPrefs} className="p-5 space-y-4 text-xs overflow-y-auto">
+              {/* 定期チェック・新着通知設定 */}
+              <div className="rounded-xl border border-indigo-200 bg-indigo-50/50 p-3.5 space-y-3">
+                <div className="flex items-center gap-1.5 font-bold text-indigo-950">
+                  <Clock className="w-4 h-4 text-indigo-600 shrink-0" />
+                  <span>メール定期チェック（自動新着確認）</span>
+                </div>
+                <div className="grid grid-cols-2 gap-2">
+                  <button
+                    type="button"
+                    onClick={() => setPrefsDraftInterval(0)}
+                    className={`px-3 py-2 rounded-xl text-xs font-bold border transition-colors cursor-pointer whitespace-nowrap ${
+                      prefsDraftInterval === 0
+                        ? 'bg-slate-800 text-white border-slate-800'
+                        : 'bg-white text-slate-600 border-slate-200 hover:bg-slate-50'
+                    }`}
+                  >
+                    OFF（手動のみ）
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setPrefsDraftInterval(5)}
+                    className={`px-3 py-2 rounded-xl text-xs font-bold border transition-colors cursor-pointer whitespace-nowrap ${
+                      prefsDraftInterval === 5
+                        ? 'bg-indigo-600 text-white border-indigo-600'
+                        : 'bg-white text-slate-600 border-slate-200 hover:bg-indigo-50'
+                    }`}
+                  >
+                    5分ごとに自動確認
+                  </button>
+                </div>
+                <p className="text-[11px] text-indigo-900/80 leading-relaxed">
+                  ON にすると、カレンダーや日報など他の画面を開いている間も 5分ごとに新着メールを裏側で確認し、サイドバーの未読件数を自動更新します（アクティブなタブのみ実行・複数タブ重複防止付き）。
+                </p>
+
+                <div
+                  className={`pt-2 border-t border-indigo-200/70 space-y-1 ${
+                    prefsDraftInterval === 0 ? 'opacity-50' : ''
+                  }`}
+                >
+                  <label
+                    className={`flex items-center gap-2 font-bold text-indigo-950 ${
+                      prefsDraftInterval === 0 ? 'cursor-not-allowed' : 'cursor-pointer'
+                    }`}
+                  >
+                    <input
+                      type="checkbox"
+                      disabled={prefsDraftInterval === 0}
+                      checked={prefsDraftInterval === 5 && prefsDraftToastOnNew}
+                      onChange={(e) => setPrefsDraftToastOnNew(e.target.checked)}
+                      className="rounded text-indigo-600"
+                    />
+                    <Bell className="w-3.5 h-3.5 text-indigo-600 shrink-0" />
+                    <span>新着メール到着時に画面右下へトースト通知を表示する</span>
+                  </label>
+                  <p className="text-[11px] text-indigo-900/75 leading-relaxed pl-6">
+                    自動除外ルールに該当したメールは通知対象外です（初期値 OFF・この端末に保存）。
+                  </p>
+                </div>
+              </div>
+
               <div className="rounded-xl border border-emerald-200 bg-emerald-50/60 p-3 space-y-1.5">
                 <label className="flex items-center gap-2 cursor-pointer font-bold text-emerald-900">
                   <input

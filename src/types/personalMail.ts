@@ -256,6 +256,16 @@ export interface PersonalMailSendPreferences {
   autoBccSelfDefault: boolean;
 }
 
+/** 定期チェック間隔（0: OFF[初期値] / 5: 5分ごと） */
+export type PersonalMailAutoCheckInterval = 0 | 5;
+
+/** 個人メールの定期チェック・通知設定（端末ローカル保存） */
+export interface PersonalMailAutoCheckPreferences {
+  intervalMinutes: PersonalMailAutoCheckInterval;
+  /** 新着メール到着時に画面右下へトースト通知を表示するか（初期値 false: OFF） */
+  showToastOnNewMail: boolean;
+}
+
 /** 自動除外ルールの適用スコープ（全社 / 拠点 / 個人） */
 export type MailExcludeRuleScope = 'global' | 'office' | 'user';
 

@@ -15,6 +15,7 @@ import {
   MailAddressInput,
   MailAddressItem,
   MailAttachmentMeta,
+  PersonalMailAutoCheckPreferences,
   PersonalMailBodyPayload,
   PersonalMailFlagItem,
   PersonalMailHeaderPayload,
@@ -55,6 +56,7 @@ const STORE_META = 'meta';
 const STORE_SENT = 'sent_messages';
 const STORE_DRAFTS = 'drafts';
 const SEND_PREFS_STORAGE_PREFIX = 'teranago_personal_mail_send_prefs_v1_';
+const AUTO_CHECK_PREFS_STORAGE_PREFIX = 'teranago_personal_mail_autocheck_prefs_v1_';
 
 function isIndexedDbSupported(): boolean {
   return typeof window !== 'undefined' && typeof window.indexedDB !== 'undefined';
@@ -863,6 +865,51 @@ export function saveMailSendPreferences(
       JSON.stringify({
         signature: prefs.signature || '',
         autoBccSelfDefault: Boolean(prefs.autoBccSelfDefault),
+      })
+    );
+  } catch {
+    // quota / privacy mode ignore
+  }
+}
+
+/** 定期チェック・新着トースト通知設定をローカルストレージから取得（初期値: 両方 OFF） */
+export function loadMailAutoCheckPreferences(userId: string): PersonalMailAutoCheckPreferences {
+  const defaults: PersonalMailAutoCheckPreferences = {
+    intervalMinutes: 0,
+    showToastOnNewMail: false,
+  };
+  if (typeof window === 'undefined' || !userId) return defaults;
+  try {
+    const raw = window.localStorage.getItem(`${AUTO_CHECK_PREFS_STORAGE_PREFIX}${String(userId)}`);
+    if (!raw) return defaults;
+    const parsed = JSON.parse(raw);
+    return {
+      intervalMinutes: parsed?.intervalMinutes === 5 ? 5 : 0,
+      showToastOnNewMail: Boolean(parsed?.showToastOnNewMail),
+    };
+  } catch {
+    return defaults;
+  }
+}
+
+/** 定期チェック・新着トースト通知設定をローカルストレージへ保存し全画面へ通知 */
+export function saveMailAutoCheckPreferences(
+  userId: string,
+  prefs: PersonalMailAutoCheckPreferences
+): void {
+  if (typeof window === 'undefined' || !userId) return;
+  const normalized: PersonalMailAutoCheckPreferences = {
+    intervalMinutes: prefs.intervalMinutes === 5 ? 5 : 0,
+    showToastOnNewMail: Boolean(prefs.showToastOnNewMail),
+  };
+  try {
+    window.localStorage.setItem(
+      `${AUTO_CHECK_PREFS_STORAGE_PREFIX}${String(userId)}`,
+      JSON.stringify(normalized)
+    );
+    window.dispatchEvent(
+      new CustomEvent('personal_mail_autocheck_prefs_updated', {
+        detail: { userId: String(userId), prefs: normalized },
       })
     );
   } catch {

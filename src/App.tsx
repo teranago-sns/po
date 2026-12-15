@@ -42,9 +42,18 @@ const PhotoReportsTab = lazyWithRetry(() => import('./components/PhotoReportsTab
 const PersonalMailView = lazyWithRetry(() => import('./components/PersonalMail/PersonalMailView').then(m => ({ default: m.PersonalMailView })));
 import { SchedulePollModal } from './components/SchedulePollModal';
 import { PersonalSettingsModal, PersonalSettingsFocusSection } from './components/PersonalSettingsModal';
+import { Mail as MailIcon, X as CloseIcon } from 'lucide-react';
 import { SchedulePoll } from './types/schedulePoll';
-import { PersonalMailMyAccount } from './types/personalMail';
-import { clearAllLocalMailCache, loadLocalMails } from './utils/personalMailDb';
+import { PersonalMailAutoCheckPreferences, PersonalMailMyAccount } from './types/personalMail';
+import {
+  clearAllLocalMailCache,
+  loadLocalMails,
+  loadMailAutoCheckPreferences,
+} from './utils/personalMailDb';
+import {
+  getCrossTabLastSyncStorageKey,
+  runBackgroundPersonalMailCheck,
+} from './utils/personalMailAutoCheck';
 import { Post, CalendarEvent, WorkflowApplication, User, OfficeMaster, DivisionMaster, PositionMaster, BoardTopic, ChatRoom, ApprovalFlowRule, ApprovalStepConfig, ItemMaster, ApplicationStatus, DailyReport, Memo, SafetyConfirmationEvent, SafetyConfirmationResponse } from './types';
 import { 
   syncUserReadStatusesFromServer, 
@@ -1257,6 +1266,57 @@ export default function App() {
   // 個人メール割り当て状況（割り当て済みのメンバーにのみサイドバー「メール」メニューを表示）
   const [personalMailAccount, setPersonalMailAccount] = useState<PersonalMailMyAccount | null>(null);
   const [personalMailUnreadCount, setPersonalMailUnreadCount] = useState<number>(0);
+  const [mailAutoCheckPrefs, setMailAutoCheckPrefs] = useState<PersonalMailAutoCheckPreferences>({
+    intervalMinutes: 0,
+    showToastOnNewMail: false,
+  });
+  const [newMailToast, setNewMailToast] = useState<{
+    count: number;
+    subject?: string;
+    from?: string;
+    autoExcludedCount: number;
+  } | null>(null);
+  const newMailToastTimerRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (newMailToastTimerRef.current !== null) {
+        window.clearTimeout(newMailToastTimerRef.current);
+      }
+    };
+  }, []);
+
+  // 定期チェック設定の読み込みおよび他タブ・設定モーダルからの即時同期
+  useEffect(() => {
+    if (!isAuthenticated || !userState?.id || impersonatorAdmin) {
+      setMailAutoCheckPrefs({ intervalMinutes: 0, showToastOnNewMail: false });
+      setNewMailToast(null);
+      return;
+    }
+    const uid = String(userState.id);
+    setMailAutoCheckPrefs(loadMailAutoCheckPreferences(uid));
+
+    const handlePrefsUpdated = (e: Event) => {
+      const detail = (e as CustomEvent)?.detail;
+      if (detail?.userId === uid && detail?.prefs) {
+        setMailAutoCheckPrefs(detail.prefs);
+      } else {
+        setMailAutoCheckPrefs(loadMailAutoCheckPreferences(uid));
+      }
+    };
+    const handleStorageChange = (e: StorageEvent) => {
+      if (e.key && e.key.includes('teranago_personal_mail_autocheck_prefs_v1_')) {
+        setMailAutoCheckPrefs(loadMailAutoCheckPreferences(uid));
+      }
+    };
+
+    window.addEventListener('personal_mail_autocheck_prefs_updated', handlePrefsUpdated);
+    window.addEventListener('storage', handleStorageChange);
+    return () => {
+      window.removeEventListener('personal_mail_autocheck_prefs_updated', handlePrefsUpdated);
+      window.removeEventListener('storage', handleStorageChange);
+    };
+  }, [isAuthenticated, userState?.id, impersonatorAdmin]);
 
   useEffect(() => {
     let cancelled = false;
@@ -1309,6 +1369,123 @@ export default function App() {
       window.removeEventListener('personal_mail_config_updated', handleConfigUpdated);
     };
   }, [isAuthenticated, userState?.id, impersonatorAdmin]);
+
+  // アプリ全体の個人メール定期チェック（他タブ表示中も5分ごとに自動確認・複数タブ重複防止・バックオフ対応）
+  useEffect(() => {
+    if (
+      !isAuthenticated ||
+      !userState?.id ||
+      !personalMailAccount?.isEnabled ||
+      !personalMailAccount.accountId ||
+      impersonatorAdmin
+    ) {
+      return;
+    }
+
+    const uid = String(userState.id);
+    const accId = personalMailAccount.accountId;
+    const lastSyncKey = getCrossTabLastSyncStorageKey(uid, accId);
+
+    // 別タブが同期を完了した際に、このタブのサイドバー未読バッジも IndexedDB から最新化
+    const handleOtherTabSynced = async (e: StorageEvent) => {
+      if (e.key !== lastSyncKey) return;
+      try {
+        const cached = await loadLocalMails(uid, accId);
+        setPersonalMailUnreadCount(cached.filter((m) => !m.isHiddenLocally && !m.isRead).length);
+      } catch {
+        // ignore
+      }
+    };
+    window.addEventListener('storage', handleOtherTabSynced);
+
+    if (mailAutoCheckPrefs.intervalMinutes <= 0) {
+      return () => {
+        window.removeEventListener('storage', handleOtherTabSynced);
+      };
+    }
+
+    let cancelled = false;
+    let consecutiveErrors = 0;
+    let visibilityTimer: number | null = null;
+    const baseIntervalMs = mailAutoCheckPrefs.intervalMinutes * 60 * 1000;
+
+    const getEffectiveIntervalMs = () => {
+      if (consecutiveErrors <= 0) return baseIntervalMs;
+      // エラー連続時は指数バックオフ（最大30分）
+      return Math.min(30 * 60 * 1000, baseIntervalMs * Math.pow(2, consecutiveErrors));
+    };
+
+    const tickCheck = async () => {
+      if (cancelled || document.visibilityState !== 'visible') return;
+      const result = await runBackgroundPersonalMailCheck({
+        userId: uid,
+        accountId: accId,
+        intervalMs: getEffectiveIntervalMs(),
+      });
+      if (cancelled) return;
+
+      if (result.status === 'error') {
+        consecutiveErrors = Math.min(4, consecutiveErrors + 1);
+        return;
+      }
+
+      if (result.status === 'ok') {
+        consecutiveErrors = 0;
+        setPersonalMailUnreadCount(result.unreadCount);
+
+        if (result.notifiableNewCount > 0 && mailAutoCheckPrefs.showToastOnNewMail) {
+          setNewMailToast({
+            count: result.notifiableNewCount,
+            subject: result.latestSubject,
+            from: result.latestFrom,
+            autoExcludedCount: result.autoExcludedCount,
+          });
+          if (newMailToastTimerRef.current !== null) {
+            window.clearTimeout(newMailToastTimerRef.current);
+          }
+          newMailToastTimerRef.current = window.setTimeout(() => {
+            setNewMailToast(null);
+            newMailToastTimerRef.current = null;
+          }, 8000);
+        }
+      }
+    };
+
+    // 30秒ごとに経過時間とアクティブタブを確認（実通信は5分経過時のみ）
+    const heartbeatId = window.setInterval(tickCheck, 30_000);
+
+    // タブ復帰時にインターバル経過済みなら少し遅らせて1回確認
+    const handleVisibilityChange = () => {
+      if (document.visibilityState === 'visible') {
+        if (visibilityTimer !== null) {
+          window.clearTimeout(visibilityTimer);
+        }
+        visibilityTimer = window.setTimeout(() => {
+          tickCheck();
+          visibilityTimer = null;
+        }, 1500);
+      }
+    };
+    document.addEventListener('visibilitychange', handleVisibilityChange);
+
+    return () => {
+      cancelled = true;
+      window.clearInterval(heartbeatId);
+      if (visibilityTimer !== null) {
+        window.clearTimeout(visibilityTimer);
+      }
+      document.removeEventListener('visibilitychange', handleVisibilityChange);
+      window.removeEventListener('storage', handleOtherTabSynced);
+    };
+  }, [
+    isAuthenticated,
+    userState?.id,
+    personalMailAccount?.isEnabled,
+    personalMailAccount?.accountId,
+    impersonatorAdmin,
+    mailAutoCheckPrefs.intervalMinutes,
+    mailAutoCheckPrefs.showToastOnNewMail,
+  ]);
 
   // サイドバー用の未読バッジ集計（既読データ同期完了後に確定表示し、現在開いている自動既読対象タブの1フレーム点滅を防止）
   const sidebarUnreadCounts = useMemo(() => {
@@ -5555,6 +5732,60 @@ export default function App() {
           onRevertToAdmin={handleRevertToAdmin}
           initialFocusSection={personalSettingsFocusSection}
         />
+      )}
+
+      {/* 個人メール定期チェック 新着トースト通知（設定でONの場合のみ表示・自動除外メールは対象外） */}
+      {newMailToast && isAuthenticated && personalMailAccount?.isEnabled && !impersonatorAdmin && (
+        <div className="fixed bottom-5 right-4 sm:right-6 z-50 w-[calc(100%-2rem)] max-w-sm">
+          <div className="rounded-2xl border border-indigo-200 bg-white/95 backdrop-blur-xs shadow-xl p-3.5 flex items-start gap-3">
+            <div className="w-9 h-9 rounded-xl bg-indigo-50 text-indigo-600 flex items-center justify-center shrink-0">
+              <MailIcon className="w-4 h-4" />
+            </div>
+            <div className="min-w-0 flex-1">
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-xs font-bold text-slate-900">
+                  新着メールが {newMailToast.count}件 届きました
+                </span>
+                <button
+                  type="button"
+                  onClick={() => setNewMailToast(null)}
+                  className="p-0.5 text-slate-400 hover:text-slate-700 rounded cursor-pointer shrink-0"
+                  aria-label="通知を閉じる"
+                >
+                  <CloseIcon className="w-3.5 h-3.5" />
+                </button>
+              </div>
+              {(newMailToast.from || newMailToast.subject) && (
+                <div className="mt-1 space-y-0.5">
+                  {newMailToast.from && (
+                    <div className="text-[11px] font-medium text-slate-600 truncate">
+                      {newMailToast.from}
+                    </div>
+                  )}
+                  {newMailToast.subject && (
+                    <div className="text-[11px] text-slate-500 truncate">
+                      {newMailToast.subject}
+                    </div>
+                  )}
+                </div>
+              )}
+              {activeTab !== 'mail' && (
+                <div className="mt-2">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setNewMailToast(null);
+                      setActiveTab('mail');
+                    }}
+                    className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-[11px] font-bold text-white bg-indigo-600 hover:bg-indigo-700 transition-colors cursor-pointer whitespace-nowrap"
+                  >
+                    メールを開く
+                  </button>
+                </div>
+              )}
+            </div>
+          </div>
+        </div>
       )}
     </div>
   );

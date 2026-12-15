@@ -4,10 +4,10 @@
  * その日の何番目のバージョンかを示すデイリー番号 (#1, #2, ...) を更新してください。
  */
 export const APP_VERSION = {
-  version: '2026.12.15.1',
+  version: '2026.12.15.2',
   date: '2026-12-15',
-  releaseNumber: 1,
+  releaseNumber: 2,
   timeZone: 'Asia/Tokyo (JST)',
-  display: 'v2026.12.15 #1 (JST)',
-  description: '個人メールに自動除外ルール機能（全社共通・拠点別・個人／個人設定優先・未読のまま除外タブ移動・既存受信箱一括適用・メール詳細からワンクリック作成）を追加'
+  display: 'v2026.12.15 #2 (JST)',
+  description: '個人メールにアプリ全体の定期チェック機能（初期OFF・5分ごと選択／アクティブタブ限定・複数タブ重複防止・POP3排他制御・選択式新着トースト通知）を追加'
 } as const;
