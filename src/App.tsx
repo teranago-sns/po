@@ -943,6 +943,10 @@ export default function App() {
     positions,
     approvalFlows,
     itemMasters,
+    itemClassifications,
+    itemCategories,
+    itemMakers,
+    isItemTaxonomyLocalFallback,
     refetchMasters,
     handleAddOffice,
     handleUpdateOffice,
@@ -956,6 +960,16 @@ export default function App() {
     handleAddItemMaster,
     handleUpdateItemMaster,
     handleDeleteItemMaster,
+    handleAddItemClassification,
+    handleUpdateItemClassification,
+    handleDeleteItemClassification,
+    handleAddItemCategory,
+    handleUpdateItemCategory,
+    handleDeleteItemCategory,
+    handleAddItemMaker,
+    handleUpdateItemMaker,
+    handleDeleteItemMaker,
+    handleBulkImportItemMasters,
     handleAddApprovalFlow,
     handleUpdateApprovalFlow,
     handleDeleteApprovalFlow,
@@ -5542,6 +5556,10 @@ export default function App() {
               positions={positions}
               approvalFlows={approvalFlows}
               itemMasters={itemMasters}
+              itemClassifications={itemClassifications}
+              itemCategories={itemCategories}
+              itemMakers={itemMakers}
+              isItemTaxonomyLocalFallback={isItemTaxonomyLocalFallback}
               applications={applications}
               onDeleteApplication={handleDeleteApplication}
               onAddOffice={handleAddOffice}
@@ -5566,6 +5584,16 @@ export default function App() {
               onAddItemMaster={handleAddItemMaster}
               onUpdateItemMaster={handleUpdateItemMaster}
               onDeleteItemMaster={handleDeleteItemMaster}
+              onAddItemClassification={handleAddItemClassification}
+              onUpdateItemClassification={handleUpdateItemClassification}
+              onDeleteItemClassification={handleDeleteItemClassification}
+              onAddItemCategory={handleAddItemCategory}
+              onUpdateItemCategory={handleUpdateItemCategory}
+              onDeleteItemCategory={handleDeleteItemCategory}
+              onAddItemMaker={handleAddItemMaker}
+              onUpdateItemMaker={handleUpdateItemMaker}
+              onDeleteItemMaker={handleDeleteItemMaker}
+              onBulkImportItemMasters={handleBulkImportItemMasters}
             />
           )}
         </Suspense>

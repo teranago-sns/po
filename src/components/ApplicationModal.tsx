@@ -1,9 +1,10 @@
 import React, { useState, useEffect, useRef } from 'react';
-import { X, GitMerge, ArrowRight, CheckCircle2, UserCheck, ShieldCheck, AlertCircle, Plus, Trash2, Building2, ShoppingBag, Calculator, Calendar, Save, Send, Paperclip, Loader2, UploadCloud, Store, Clock, CreditCard, FileText, UserPlus, Zap, Coins } from 'lucide-react';
+import { X, GitMerge, ArrowRight, CheckCircle2, UserCheck, ShieldCheck, AlertCircle, Plus, Trash2, Building2, ShoppingBag, Calculator, Calendar, Save, Send, Paperclip, Loader2, UploadCloud, Store, Clock, CreditCard, FileText, UserPlus, Zap, Coins, Search } from 'lucide-react';
 import { ApplicationType, WorkflowApplication, User, ApprovalFlowRule, ApprovalStepConfig, ItemMaster, PurchaseOrderItem, ApplicationStatus, AttachmentFile, OfficeMaster } from '../types';
 import { findBestMatchingApprovalFlow, getFlowMatchBadge, buildApprovalRoutePreview } from '../utils/workflowHelpers';
 import { resolveOffice } from '../utils/masterResolver';
 import { ConfirmModal, ConfirmModalState } from './ConfirmModal';
+import { ItemMasterPickerModal } from './Workflow/ItemMasterPickerModal';
 import { uploadMultipleFiles } from '../utils/fileUpload';
 import { markWorkflowAsRead } from '../utils/notifications';
 
@@ -51,6 +52,9 @@ export function ApplicationModal({
 }: ApplicationModalProps) {
   const [type, setType] = useState<ApplicationType>('purchase_order');
   const [confirmModal, setConfirmModal] = useState<ConfirmModalState>({ isOpen: false, title: '', message: '' });
+  const [itemPickerState, setItemPickerState] = useState<
+    { mode: 'single'; rowIndex: number } | { mode: 'multi' } | null
+  >(null);
   const [title, setTitle] = useState('');
   const [description, setDescription] = useState('');
   const [amount, setAmount] = useState<number | ''>('');
@@ -455,6 +459,53 @@ export function ApplicationModal({
     setPurchaseItems(purchaseItems.filter((_, i) => i !== index));
   };
 
+  // 品名ピッカーからの単一選択（該当行へ品番・品名・単価を反映）
+  const handleSelectSingleItemFromPicker = (selected: ItemMaster) => {
+    if (!itemPickerState || itemPickerState.mode !== 'single') return;
+    const idx = itemPickerState.rowIndex;
+    setPurchaseItems((prev) => {
+      const updated = [...prev];
+      const current = updated[idx] || { itemName: '', quantity: 1, unitPrice: 0, amount: 0 };
+      const qty = Number(current.quantity) > 0 ? Number(current.quantity) : 1;
+      const masterPrice = selected.defaultUnitPrice ?? selected.unitPrice;
+      const price =
+        masterPrice !== undefined && masterPrice !== null ? Number(masterPrice) : Number(current.unitPrice) || 0;
+      updated[idx] = {
+        ...current,
+        itemCode: selected.code || current.itemCode || '',
+        itemName: selected.name,
+        quantity: qty,
+        unitPrice: price,
+        amount: qty * price,
+      };
+      return updated;
+    });
+  };
+
+  // 品名ピッカーからの複数追加（空行のみの場合は置換、それ以外は末尾追加）
+  const handleSelectMultipleItemsFromPicker = (selectedList: ItemMaster[]) => {
+    if (selectedList.length === 0) return;
+    const mapped: PurchaseOrderItem[] = selectedList.map((m) => {
+      const masterPrice = m.defaultUnitPrice ?? m.unitPrice;
+      const price = masterPrice !== undefined && masterPrice !== null ? Number(masterPrice) : 0;
+      return {
+        itemCode: m.code || '',
+        itemName: m.name,
+        quantity: 1,
+        unitPrice: price,
+        amount: price,
+        note: '',
+      };
+    });
+    setPurchaseItems((prev) => {
+      const isOnlySingleBlankRow =
+        prev.length === 1 &&
+        !(prev[0].itemName || '').trim() &&
+        !(prev[0].itemCode || '').trim();
+      return isOnlySingleBlankRow ? mapped : [...prev, ...mapped];
+    });
+  };
+
   // 明細の小計合計計算
   const totalPurchaseAmount = purchaseItems.reduce((sum, item) => sum + (item.amount || 0), 0);
 
@@ -844,9 +895,17 @@ export function ApplicationModal({
       <datalist id="item-master-list">
         {itemMasters.map(m => {
           const p = m.defaultUnitPrice ?? m.unitPrice;
+          const clsLabel = m.classificationName || m.category;
+          const metaParts = [
+            m.code ? `品番:${m.code}` : '',
+            clsLabel || '',
+            m.itemCategoryName || '',
+            m.makerName || '',
+            p !== undefined && p !== null ? `¥${Number(p).toLocaleString()}` : '',
+          ].filter(Boolean);
           return (
             <option key={m.id} value={m.name}>
-              {m.code ? `[品番: ${m.code}] ` : ''}{m.category ? `[${m.category}] ` : ''}{p !== undefined && p !== null ? `単価: ¥${Number(p).toLocaleString()}` : ''}
+              {metaParts.join(' / ')}
             </option>
           );
         })}
@@ -1419,38 +1478,99 @@ export function ApplicationModal({
           {/* 発注申請・購入申請・補充申請の場合は明細リスト編集フォームを表示 */}
           {(type === 'purchase_order' || type === 'purchase_request' || type === 'inventory_issue') ? (
             <div className="space-y-3 pt-2 border-t border-slate-100">
-              <div className="flex items-center justify-between">
+              <div className="flex flex-wrap items-center justify-between gap-2">
                 <label className="block text-sm font-bold text-slate-800 flex items-center gap-2">
                   <ShoppingBag className="w-4 h-4 text-indigo-600" />
                   <span>
                     {type === 'purchase_order' ? '発注品名・明細内訳' : type === 'purchase_request' ? '購入品明細' : '補充品名・明細内訳'}
                   </span>
                 </label>
-                <button
-                  type="button"
-                  onClick={addPurchaseItem}
-                  className="px-3 py-1.5 bg-indigo-50 hover:bg-indigo-100 text-indigo-700 text-xs font-bold rounded-lg transition-colors flex items-center gap-1 cursor-pointer"
-                >
-                  <Plus className="w-3.5 h-3.5" />
-                  <span>明細行を追加</span>
-                </button>
+                <div className="flex items-center gap-1.5 flex-wrap">
+                  {(type === 'purchase_order' || type === 'inventory_issue') && (
+                    <button
+                      type="button"
+                      onClick={() => setItemPickerState({ mode: 'multi' })}
+                      className="px-3 py-1.5 bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-bold rounded-lg transition-colors flex items-center gap-1.5 cursor-pointer shadow-2xs whitespace-nowrap"
+                    >
+                      <Search className="w-3.5 h-3.5" />
+                      <span>マスタから複数追加</span>
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    onClick={addPurchaseItem}
+                    className="px-3 py-1.5 bg-indigo-50 hover:bg-indigo-100 text-indigo-700 text-xs font-bold rounded-lg transition-colors flex items-center gap-1 cursor-pointer whitespace-nowrap"
+                  >
+                    <Plus className="w-3.5 h-3.5" />
+                    <span>明細行を追加</span>
+                  </button>
+                </div>
               </div>
 
               <div className="space-y-2.5">
-                {purchaseItems.map((item, idx) => (
+                {purchaseItems.map((item, idx) => {
+                  const matchedMeta =
+                    type !== 'purchase_request'
+                      ? itemMasters.find(
+                          (m) =>
+                            (item.itemCode &&
+                              m.code &&
+                              m.code.toLowerCase() === item.itemCode.trim().toLowerCase()) ||
+                            (item.itemName && m.name === item.itemName)
+                        )
+                      : undefined;
+                  return (
                   <div key={idx} className="p-3 bg-slate-50/80 border border-slate-200/80 rounded-xl space-y-2">
-                    <div className="flex items-center justify-between text-xs font-bold text-slate-500 border-b border-slate-200/50 pb-1.5 mb-1.5">
-                      <span>明細 #{idx + 1}</span>
-                      {purchaseItems.length > 1 && (
-                        <button
-                          type="button"
-                          onClick={() => removePurchaseItem(idx)}
-                          className="text-rose-500 hover:text-rose-700 p-1 hover:bg-rose-50 rounded transition-colors cursor-pointer flex items-center gap-1 text-[11px]"
-                        >
-                          <Trash2 className="w-3.5 h-3.5" />
-                          <span>削除</span>
-                        </button>
-                      )}
+                    <div className="flex items-center justify-between gap-2 text-xs font-bold text-slate-500 border-b border-slate-200/50 pb-1.5 mb-1.5 flex-wrap">
+                      <div className="flex items-center gap-1.5 flex-wrap">
+                        <span>明細 #{idx + 1}</span>
+                        {matchedMeta && (
+                          <>
+                            <span
+                              className={`px-1.5 py-0.5 text-[10px] font-bold rounded border whitespace-nowrap ${
+                                (matchedMeta.classificationCode === 'CLS_REPLENISH' ||
+                                  (matchedMeta.classificationName || matchedMeta.category) === '補充')
+                                  ? 'bg-emerald-50 text-emerald-700 border-emerald-200'
+                                  : 'bg-indigo-50 text-indigo-700 border-indigo-200'
+                              }`}
+                            >
+                              {matchedMeta.classificationName || matchedMeta.category || '補充'}
+                            </span>
+                            {matchedMeta.itemCategoryName && (
+                              <span className="px-1.5 py-0.5 text-[10px] font-semibold rounded border bg-sky-50 text-sky-700 border-sky-200 whitespace-nowrap">
+                                {matchedMeta.itemCategoryName}
+                              </span>
+                            )}
+                            {matchedMeta.makerName && (
+                              <span className="px-1.5 py-0.5 text-[10px] font-semibold rounded border bg-amber-50 text-amber-800 border-amber-200 whitespace-nowrap">
+                                {matchedMeta.makerName}
+                              </span>
+                            )}
+                          </>
+                        )}
+                      </div>
+                      <div className="flex items-center gap-1.5">
+                        {(type === 'purchase_order' || type === 'inventory_issue') && (
+                          <button
+                            type="button"
+                            onClick={() => setItemPickerState({ mode: 'single', rowIndex: idx })}
+                            className="px-2 py-0.5 bg-white hover:bg-indigo-50 text-indigo-700 border border-indigo-200 rounded-md transition-colors cursor-pointer flex items-center gap-1 text-[11px] font-bold whitespace-nowrap"
+                          >
+                            <Search className="w-3 h-3" />
+                            <span>マスタ選択</span>
+                          </button>
+                        )}
+                        {purchaseItems.length > 1 && (
+                          <button
+                            type="button"
+                            onClick={() => removePurchaseItem(idx)}
+                            className="text-rose-500 hover:text-rose-700 p-1 hover:bg-rose-50 rounded transition-colors cursor-pointer flex items-center gap-1 text-[11px] whitespace-nowrap"
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
+                            <span>削除</span>
+                          </button>
+                        )}
+                      </div>
                     </div>
 
                     <div className="grid grid-cols-12 gap-2">
@@ -1531,7 +1651,8 @@ export function ApplicationModal({
                       />
                     </div>
                   </div>
-                ))}
+                  );
+                })}
               </div>
 
               {/* 合計計算カード */}
@@ -1974,6 +2095,17 @@ export function ApplicationModal({
       <ConfirmModal
         {...confirmModal}
         onClose={() => setConfirmModal(prev => ({ ...prev, isOpen: false }))}
+      />
+
+      <ItemMasterPickerModal
+        isOpen={Boolean(itemPickerState)}
+        onClose={() => setItemPickerState(null)}
+        applicationType={type}
+        mode={itemPickerState?.mode || 'single'}
+        itemMasters={itemMasters}
+        onSelectSingle={handleSelectSingleItemFromPicker}
+        onSelectMultiple={handleSelectMultipleItemsFromPicker}
+        initialSelectedNames={purchaseItems.map((p) => p.itemName).filter(Boolean)}
       />
     </div>
   );

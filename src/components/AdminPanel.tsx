@@ -10,6 +10,7 @@ import { SingleMemberSelect } from './admin/SingleMemberSelect';
 import { BulkMenuVisibilityAdmin } from './admin/BulkMenuVisibilityAdmin';
 import { NotificationTemplatesAdmin } from './admin/NotificationTemplatesAdmin';
 import { PersonalMailAdminSettings } from './admin/PersonalMailAdminSettings';
+import { ItemMasterAdminSection } from './admin/ItemMasterAdminSection';
 import { 
   Bell,
   Shield, 
@@ -71,7 +72,8 @@ import {
 } from 'lucide-react';
 import { InspectionCheckItemMasterModal } from './inspection/InspectionCheckItemMasterModal';
 import { SelfInspectionConfigPanel } from './AdminPanel/SelfInspectionConfigPanel';
-import { User, OfficeMaster, DivisionMaster, PositionMaster, OfficeType, ApprovalFlowRule, ApprovalStepConfig, ApprovalApproverCandidate, ApplicationType, ApproverType, ItemMaster, WorkflowApplication, ApplicationStatus, UserInvitation, MenuVisibilitySettings, ToggleableMenuKey } from '../types';
+import { User, OfficeMaster, DivisionMaster, PositionMaster, OfficeType, ApprovalFlowRule, ApprovalStepConfig, ApprovalApproverCandidate, ApplicationType, ApproverType, ItemMaster, ItemClassificationMaster, ItemCategoryMaster, ItemMakerMaster, ItemMasterDuplicateMode, ItemMasterBulkImportResult, WorkflowApplication, ApplicationStatus, UserInvitation, MenuVisibilitySettings, ToggleableMenuKey } from '../types';
+import { ParsedItemImportRow } from '../utils/itemMasterTaxonomy';
 import { TOGGLEABLE_MENUS, DEFAULT_MENU_VISIBILITY, ALL_MENUS_ON_VISIBILITY, getMenuVisibilitySettings, getToggleableMenuLabel } from '../utils/menuVisibility';
 import { sortUsers, sortUsersByDivision } from '../utils/userSort';
 import {
@@ -107,6 +109,10 @@ interface AdminPanelProps {
   positions?: PositionMaster[];
   approvalFlows?: ApprovalFlowRule[];
   itemMasters?: ItemMaster[];
+  itemClassifications?: ItemClassificationMaster[];
+  itemCategories?: ItemCategoryMaster[];
+  itemMakers?: ItemMakerMaster[];
+  isItemTaxonomyLocalFallback?: boolean;
   applications?: WorkflowApplication[];
   onDeleteApplication?: (id: string) => void;
   onAddOffice: (office: Omit<OfficeMaster, 'id'>) => void;
@@ -128,9 +134,22 @@ interface AdminPanelProps {
   onAddApprovalFlow?: (flow: Omit<ApprovalFlowRule, 'id'>) => void;
   onUpdateApprovalFlow?: (flow: ApprovalFlowRule) => void;
   onDeleteApprovalFlow?: (id: string) => void;
-  onAddItemMaster?: (item: Omit<ItemMaster, 'id'>) => void;
-  onUpdateItemMaster?: (item: ItemMaster) => void;
-  onDeleteItemMaster?: (id: string) => void;
+  onAddItemMaster?: (item: Omit<ItemMaster, 'id'>) => void | Promise<void>;
+  onUpdateItemMaster?: (item: ItemMaster) => void | Promise<void>;
+  onDeleteItemMaster?: (id: string) => void | Promise<void>;
+  onAddItemClassification?: (data: Omit<ItemClassificationMaster, 'id'>) => void | Promise<void>;
+  onUpdateItemClassification?: (data: ItemClassificationMaster) => void | Promise<void>;
+  onDeleteItemClassification?: (id: string) => void | Promise<void>;
+  onAddItemCategory?: (data: Omit<ItemCategoryMaster, 'id'>) => void | Promise<void>;
+  onUpdateItemCategory?: (data: ItemCategoryMaster) => void | Promise<void>;
+  onDeleteItemCategory?: (id: string) => void | Promise<void>;
+  onAddItemMaker?: (data: Omit<ItemMakerMaster, 'id'>) => void | Promise<void>;
+  onUpdateItemMaker?: (data: ItemMakerMaster) => void | Promise<void>;
+  onDeleteItemMaker?: (id: string) => void | Promise<void>;
+  onBulkImportItemMasters?: (
+    rows: ParsedItemImportRow[],
+    duplicateMode: ItemMasterDuplicateMode
+  ) => Promise<ItemMasterBulkImportResult>;
 }
 
 const officeTypeLabels: Record<OfficeType, { label: string; badgeClass: string }> = {
@@ -148,6 +167,10 @@ export function AdminPanel({
   positions = [],
   approvalFlows = [],
   itemMasters = [],
+  itemClassifications = [],
+  itemCategories = [],
+  itemMakers = [],
+  isItemTaxonomyLocalFallback = false,
   applications = [],
   onDeleteApplication,
   onAddOffice,
@@ -172,6 +195,16 @@ export function AdminPanel({
   onAddItemMaster,
   onUpdateItemMaster,
   onDeleteItemMaster,
+  onAddItemClassification,
+  onUpdateItemClassification,
+  onDeleteItemClassification,
+  onAddItemCategory,
+  onUpdateItemCategory,
+  onDeleteItemCategory,
+  onAddItemMaker,
+  onUpdateItemMaker,
+  onDeleteItemMaker,
+  onBulkImportItemMasters,
 }: AdminPanelProps) {
   const [activeSubTab, setActiveSubTab] = useState<'users' | 'offices' | 'maintenance_report' | 'construction_report' | 'driving_log_report' | 'self_inspection_report' | 'inspection_items' | 'notification_templates' | 'personal_mail' | 'divisions' | 'positions' | 'items' | 'approval_flows' | 'stamps' | 'logs' | 'system' | 'workflows_cleanup'>('users');
   const [isInspectionMasterOpen, setIsInspectionMasterOpen] = useState(false);
@@ -3904,86 +3937,26 @@ export function AdminPanel({
 
       {/* SUB TAB: ITEM MASTER */}
       {activeSubTab === 'items' && (
-        <div className="bg-white rounded-2xl border border-slate-200 shadow-sm p-6 space-y-6">
-          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 border-b border-slate-100 pb-4">
-            <div>
-              <h2 className="text-base font-bold text-slate-800 flex items-center gap-2">
-                <ShoppingBag className="w-5 h-5 text-indigo-600" />
-                <span>品名マスター設定 ({itemMasters.length}件)</span>
-              </h2>
-              <p className="text-xs text-slate-500 mt-1">
-                発注申請等で選択可能な標準品名・資材・単価のマスタ定義です。
-              </p>
-            </div>
-            <button
-              onClick={handleOpenAddItemModal}
-              className="px-4 py-2 bg-indigo-600 hover:bg-indigo-700 text-white font-bold text-xs rounded-xl shadow-xs transition-colors flex items-center gap-1.5 cursor-pointer shrink-0"
-            >
-              <Plus className="w-4 h-4" />
-              <span>新規品名を追加</span>
-            </button>
-          </div>
-
-          <div className="overflow-x-auto">
-            <table className="w-full text-left text-xs">
-              <thead>
-                <tr className="bg-slate-50 text-slate-600 font-bold border-b border-slate-200">
-                  <th className="py-2.5 px-3">品番</th>
-                  <th className="py-2.5 px-3">品名</th>
-                  <th className="py-2.5 px-3">分類/カテゴリ</th>
-                  <th className="py-2.5 px-3 text-right">単価</th>
-                  <th className="py-2.5 px-3 text-center">操作</th>
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-slate-100">
-                {itemMasters.length === 0 ? (
-                  <tr>
-                    <td colSpan={5} className="text-center py-8 text-slate-400">
-                      登録されている品名マスターはありません。
-                    </td>
-                  </tr>
-                ) : (
-                  itemMasters.map(item => (
-                    <tr key={item.id} className="hover:bg-slate-50/80 transition-colors">
-                      <td className="py-3 px-3 font-mono text-slate-600 font-medium">{item.code || '-'}</td>
-                      <td className="py-3 px-3 font-bold text-slate-900">{item.name}</td>
-                      <td className="py-3 px-3">
-                        <span className="px-2 py-0.5 bg-indigo-50 text-indigo-700 font-medium rounded border border-indigo-100">
-                          {item.category || '補充'}
-                        </span>
-                      </td>
-                      <td className="py-3 px-3 font-extrabold text-indigo-900 text-right">
-                        {item.defaultUnitPrice !== undefined && item.defaultUnitPrice !== null
-                          ? `¥${Number(item.defaultUnitPrice).toLocaleString()}`
-                          : item.unitPrice !== undefined && item.unitPrice !== null
-                          ? `¥${Number(item.unitPrice).toLocaleString()}`
-                          : '-'}
-                      </td>
-                      <td className="py-3 px-3 text-center">
-                        <div className="flex items-center justify-center gap-2">
-                          <button
-                            onClick={() => handleOpenEditItemModal(item)}
-                            className="p-1.5 text-indigo-600 hover:bg-indigo-50 rounded-lg transition-colors cursor-pointer"
-                            title="編集"
-                          >
-                            <Edit2 className="w-4 h-4" />
-                          </button>
-                          <button
-                            onClick={() => handleDeleteItemClick(item)}
-                            className="p-1.5 text-rose-600 hover:bg-rose-50 rounded-lg transition-colors cursor-pointer"
-                            title="削除"
-                          >
-                            <Trash2 className="w-4 h-4" />
-                          </button>
-                        </div>
-                      </td>
-                    </tr>
-                  ))
-                )}
-              </tbody>
-            </table>
-          </div>
-        </div>
+        <ItemMasterAdminSection
+          itemMasters={itemMasters}
+          itemClassifications={itemClassifications}
+          itemCategories={itemCategories}
+          itemMakers={itemMakers}
+          isItemTaxonomyLocalFallback={isItemTaxonomyLocalFallback}
+          onAddItemMaster={onAddItemMaster}
+          onUpdateItemMaster={onUpdateItemMaster}
+          onDeleteItemMaster={onDeleteItemMaster}
+          onAddItemClassification={onAddItemClassification}
+          onUpdateItemClassification={onUpdateItemClassification}
+          onDeleteItemClassification={onDeleteItemClassification}
+          onAddItemCategory={onAddItemCategory}
+          onUpdateItemCategory={onUpdateItemCategory}
+          onDeleteItemCategory={onDeleteItemCategory}
+          onAddItemMaker={onAddItemMaker}
+          onUpdateItemMaker={onUpdateItemMaker}
+          onDeleteItemMaker={onDeleteItemMaker}
+          onBulkImportItemMasters={onBulkImportItemMasters}
+        />
       )}
 
       {/* SUB TAB: STAMP MANAGEMENT */}

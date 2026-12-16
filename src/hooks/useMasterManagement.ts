@@ -1,6 +1,25 @@
 import { useState, useCallback, useEffect, useRef } from 'react';
 import { API_BASE_URL, getAuthToken } from '../config/api';
-import { OfficeMaster, DivisionMaster, PositionMaster, ItemMaster, ApprovalFlowRule } from '../types';
+import {
+  OfficeMaster,
+  DivisionMaster,
+  PositionMaster,
+  ItemMaster,
+  ItemClassificationMaster,
+  ItemCategoryMaster,
+  ItemMakerMaster,
+  ItemMasterDuplicateMode,
+  ItemMasterBulkImportResult,
+  ApprovalFlowRule,
+} from '../types';
+import {
+  DEFAULT_ITEM_CATEGORIES,
+  DEFAULT_ITEM_CLASSIFICATIONS,
+  loadCachedItemTaxonomy,
+  normalizeItemMasterRecord,
+  ParsedItemImportRow,
+  saveCachedItemTaxonomy,
+} from '../utils/itemMasterTaxonomy';
 
 export interface UseMasterManagementOptions {
   onRecordError?: (source: string, msg: string) => void;
@@ -41,6 +60,28 @@ export function useMasterManagement(
   const [positions, setPositions] = useState<PositionMaster[]>([]);
   const [approvalFlows, setApprovalFlows] = useState<ApprovalFlowRule[]>([]);
   const [itemMasters, setItemMasters] = useState<ItemMaster[]>([]);
+  const initialTaxonomy = loadCachedItemTaxonomy();
+  const [itemClassifications, setItemClassifications] = useState<ItemClassificationMaster[]>(
+    initialTaxonomy.classifications
+  );
+  const [itemCategories, setItemCategories] = useState<ItemCategoryMaster[]>(
+    initialTaxonomy.categories
+  );
+  const [itemMakers, setItemMakers] = useState<ItemMakerMaster[]>(initialTaxonomy.makers);
+  const [isItemTaxonomyLocalFallback, setIsItemTaxonomyLocalFallback] = useState(false);
+
+  const itemClassificationsRef = useRef(itemClassifications);
+  const itemCategoriesRef = useRef(itemCategories);
+  const itemMakersRef = useRef(itemMakers);
+  useEffect(() => {
+    itemClassificationsRef.current = itemClassifications;
+  }, [itemClassifications]);
+  useEffect(() => {
+    itemCategoriesRef.current = itemCategories;
+  }, [itemCategories]);
+  useEffect(() => {
+    itemMakersRef.current = itemMakers;
+  }, [itemMakers]);
 
   const isFetchingRef = useRef(false);
 
@@ -133,27 +174,79 @@ export function useMasterManagement(
         onRecordErrorRef.current?.('positions', '役職マスタ接続エラー: ' + e.message);
       }
 
+      // 品名分類・カテゴリ・メーカーマスタ（バックエンド未反映404時はローカルフォールバックで安全稼働）
+      let latestClassifications = itemClassificationsRef.current;
+      let latestCategories = itemCategoriesRef.current;
+      let latestMakers = itemMakersRef.current;
+      let taxonomyFallback = false;
+
+      const fetchSubMaster = async <T extends { id: string; code: string; name: string; order: number }>(
+        endpoint: string,
+        fallbackList: T[]
+      ): Promise<{ list: T[]; isFallback: boolean }> => {
+        try {
+          const res = await fetch(`${API_BASE_URL}/masters/${endpoint}`);
+          if (res.status === 404) {
+            return { list: fallbackList, isFallback: true };
+          }
+          if (res.ok) {
+            const data = await res.json();
+            if (Array.isArray(data)) {
+              const sorted = [...data]
+                .filter((x) => x && typeof x.name === 'string' && x.name.trim())
+                .sort((a, b) => (Number(a.order) || 9999) - (Number(b.order) || 9999));
+              return { list: sorted as T[], isFallback: false };
+            }
+          }
+        } catch {
+          // 接続エラー時も安全にフォールバック
+        }
+        return { list: fallbackList, isFallback: true };
+      };
+
+      const cachedTax = loadCachedItemTaxonomy();
+      const [clsRes, catRes, mkrRes] = await Promise.all([
+        fetchSubMaster<ItemClassificationMaster>(
+          'item-classifications',
+          cachedTax.classifications.length > 0
+            ? cachedTax.classifications
+            : DEFAULT_ITEM_CLASSIFICATIONS
+        ),
+        fetchSubMaster<ItemCategoryMaster>(
+          'item-categories',
+          cachedTax.categories.length > 0 ? cachedTax.categories : DEFAULT_ITEM_CATEGORIES
+        ),
+        fetchSubMaster<ItemMakerMaster>('item-makers', cachedTax.makers),
+      ]);
+
+      latestClassifications =
+        clsRes.list.length > 0 ? clsRes.list : DEFAULT_ITEM_CLASSIFICATIONS;
+      latestCategories = catRes.list;
+      latestMakers = mkrRes.list;
+      taxonomyFallback = clsRes.isFallback || catRes.isFallback || mkrRes.isFallback;
+
+      setItemClassifications(latestClassifications);
+      setItemCategories(latestCategories);
+      setItemMakers(latestMakers);
+      setIsItemTaxonomyLocalFallback(taxonomyFallback);
+      itemClassificationsRef.current = latestClassifications;
+      itemCategoriesRef.current = latestCategories;
+      itemMakersRef.current = latestMakers;
+      saveCachedItemTaxonomy({
+        classifications: latestClassifications,
+        categories: latestCategories,
+        makers: latestMakers,
+      });
+
       // 品目マスタ
       try {
         const itemRes = await fetch(`${API_BASE_URL}/masters/item-masters`);
         if (itemRes.ok) {
           const data = await itemRes.json();
           if (Array.isArray(data)) {
-            const normalized: ItemMaster[] = data.map((item: any) => {
-              const rawPrice = item.defaultUnitPrice !== undefined && item.defaultUnitPrice !== null && item.defaultUnitPrice !== ''
-                ? item.defaultUnitPrice
-                : item.unitPrice !== undefined && item.unitPrice !== null && item.unitPrice !== ''
-                ? item.unitPrice
-                : item.price !== undefined && item.price !== null && item.price !== ''
-                ? item.price
-                : undefined;
-              const price = rawPrice !== undefined ? Number(rawPrice) : undefined;
-              return {
-                ...item,
-                defaultUnitPrice: price,
-                unitPrice: price,
-              };
-            });
+            const normalized: ItemMaster[] = data.map((item: any) =>
+              normalizeItemMasterRecord(item, latestClassifications, latestCategories, latestMakers)
+            );
             setItemMasters(normalized);
             onClearErrorRef.current?.('items');
           }
@@ -387,33 +480,30 @@ export function useMasterManagement(
 
   // 品目マスタ操作
   const handleAddItemMaster = async (item: Omit<ItemMaster, 'id'>) => {
-    const rawPrice = item.defaultUnitPrice ?? item.unitPrice;
-    const price = rawPrice !== undefined && rawPrice !== null ? Number(rawPrice) : undefined;
-    const newItem: ItemMaster = {
-      ...item,
-      defaultUnitPrice: price,
-      unitPrice: price,
-      id: `itm_${Date.now()}`
-    };
-    setItemMasters(prev => [...prev, newItem]);
+    const normalized = normalizeItemMasterRecord(
+      { ...item, id: `itm_${Date.now()}_${Math.random().toString(36).slice(2, 6)}` },
+      itemClassificationsRef.current,
+      itemCategoriesRef.current,
+      itemMakersRef.current
+    );
+    setItemMasters(prev => [...prev, normalized]);
     try {
       await fetch(`${API_BASE_URL}/masters/item-masters`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(newItem)
+        body: JSON.stringify(normalized)
       });
       await refetchMasters();
     } catch (e) { console.error('Failed to save item master:', e); }
   };
 
   const handleUpdateItemMaster = async (updatedItem: ItemMaster) => {
-    const rawPrice = updatedItem.defaultUnitPrice ?? updatedItem.unitPrice;
-    const price = rawPrice !== undefined && rawPrice !== null ? Number(rawPrice) : undefined;
-    const normalizedItem: ItemMaster = {
-      ...updatedItem,
-      defaultUnitPrice: price,
-      unitPrice: price,
-    };
+    const normalizedItem = normalizeItemMasterRecord(
+      updatedItem,
+      itemClassificationsRef.current,
+      itemCategoriesRef.current,
+      itemMakersRef.current
+    );
     setItemMasters(prev => prev.map(i => i.id === normalizedItem.id ? normalizedItem : i));
     try {
       await fetch(`${API_BASE_URL}/masters/item-masters/${normalizedItem.id}`, {
@@ -431,6 +521,337 @@ export function useMasterManagement(
       await fetch(`${API_BASE_URL}/masters/item-masters/${id}`, { method: 'DELETE' });
       await refetchMasters();
     } catch (e) { console.error('Failed to delete item master:', e); }
+  };
+
+  // 品名分類マスター CRUD
+  const handleAddItemClassification = async (data: Omit<ItemClassificationMaster, 'id'>) => {
+    const nextItem: ItemClassificationMaster = {
+      ...data,
+      id: `cls_${Date.now()}`,
+      code: (data.code || '').trim() || `CLS_${Date.now().toString().slice(-4)}`,
+      name: data.name.trim(),
+      order: Number(data.order) || itemClassificationsRef.current.length + 1,
+    };
+    const nextList = [...itemClassificationsRef.current, nextItem].sort((a, b) => a.order - b.order);
+    setItemClassifications(nextList);
+    itemClassificationsRef.current = nextList;
+    saveCachedItemTaxonomy({ classifications: nextList });
+    try {
+      const res = await fetch(`${API_BASE_URL}/masters/item-classifications`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(nextItem),
+      });
+      if (res.status === 404) {
+        setIsItemTaxonomyLocalFallback(true);
+        return;
+      }
+      if (!res.ok) throw new Error(await getMasterErrorMessage(res));
+      await refetchMasters();
+    } catch (e: any) {
+      if (e?.message && !e.message.includes('404')) {
+        showMasterErrorModalRef.current?.('分類マスターの登録', e.message);
+      }
+    }
+  };
+
+  const handleUpdateItemClassification = async (updated: ItemClassificationMaster) => {
+    const nextList = itemClassificationsRef.current
+      .map((x) => (x.id === updated.id ? { ...updated, name: updated.name.trim() } : x))
+      .sort((a, b) => a.order - b.order);
+    setItemClassifications(nextList);
+    itemClassificationsRef.current = nextList;
+    saveCachedItemTaxonomy({ classifications: nextList });
+    try {
+      const res = await fetch(`${API_BASE_URL}/masters/item-classifications/${updated.id}`, {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(updated),
+      });
+      if (res.status === 404) {
+        setIsItemTaxonomyLocalFallback(true);
+        return;
+      }
+      if (!res.ok) throw new Error(await getMasterErrorMessage(res));
+      await refetchMasters();
+    } catch (e: any) {
+      if (e?.message && !e.message.includes('404')) {
+        showMasterErrorModalRef.current?.('分類マスターの更新', e.message);
+      }
+    }
+  };
+
+  const handleDeleteItemClassification = async (id: string) => {
+    const nextList = itemClassificationsRef.current.filter((x) => x.id !== id);
+    setItemClassifications(nextList);
+    itemClassificationsRef.current = nextList;
+    saveCachedItemTaxonomy({ classifications: nextList });
+    try {
+      const res = await fetch(`${API_BASE_URL}/masters/item-classifications/${id}`, {
+        method: 'DELETE',
+      });
+      if (res.status === 404) {
+        setIsItemTaxonomyLocalFallback(true);
+        return;
+      }
+      if (!res.ok) throw new Error(await getMasterErrorMessage(res));
+      await refetchMasters();
+    } catch (e: any) {
+      if (e?.message && !e.message.includes('404')) {
+        showMasterErrorModalRef.current?.('分類マスターの削除', e.message);
+      }
+    }
+  };
+
+  // 品名カテゴリマスター CRUD
+  const handleAddItemCategory = async (data: Omit<ItemCategoryMaster, 'id'>) => {
+    const nextItem: ItemCategoryMaster = {
+      ...data,
+      id: `cat_${Date.now()}`,
+      code: (data.code || '').trim() || `CAT_${Date.now().toString().slice(-4)}`,
+      name: data.name.trim(),
+      order: Number(data.order) || itemCategoriesRef.current.length + 1,
+    };
+    const nextList = [...itemCategoriesRef.current, nextItem].sort((a, b) => a.order - b.order);
+    setItemCategories(nextList);
+    itemCategoriesRef.current = nextList;
+    saveCachedItemTaxonomy({ categories: nextList });
+    try {
+      const res = await fetch(`${API_BASE_URL}/masters/item-categories`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(nextItem),
+      });
+      if (res.status === 404) {
+        setIsItemTaxonomyLocalFallback(true);
+        return;
+      }
+      if (!res.ok) throw new Error(await getMasterErrorMessage(res));
+      await refetchMasters();
+    } catch (e: any) {
+      if (e?.message && !e.message.includes('404')) {
+        showMasterErrorModalRef.current?.('カテゴリマスターの登録', e.message);
+      }
+    }
+  };
+
+  const handleUpdateItemCategory = async (updated: ItemCategoryMaster) => {
+    const nextList = itemCategoriesRef.current
+      .map((x) => (x.id === updated.id ? { ...updated, name: updated.name.trim() } : x))
+      .sort((a, b) => a.order - b.order);
+    setItemCategories(nextList);
+    itemCategoriesRef.current = nextList;
+    saveCachedItemTaxonomy({ categories: nextList });
+    try {
+      const res = await fetch(`${API_BASE_URL}/masters/item-categories/${updated.id}`, {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(updated),
+      });
+      if (res.status === 404) {
+        setIsItemTaxonomyLocalFallback(true);
+        return;
+      }
+      if (!res.ok) throw new Error(await getMasterErrorMessage(res));
+      await refetchMasters();
+    } catch (e: any) {
+      if (e?.message && !e.message.includes('404')) {
+        showMasterErrorModalRef.current?.('カテゴリマスターの更新', e.message);
+      }
+    }
+  };
+
+  const handleDeleteItemCategory = async (id: string) => {
+    const nextList = itemCategoriesRef.current.filter((x) => x.id !== id);
+    setItemCategories(nextList);
+    itemCategoriesRef.current = nextList;
+    saveCachedItemTaxonomy({ categories: nextList });
+    try {
+      const res = await fetch(`${API_BASE_URL}/masters/item-categories/${id}`, {
+        method: 'DELETE',
+      });
+      if (res.status === 404) {
+        setIsItemTaxonomyLocalFallback(true);
+        return;
+      }
+      if (!res.ok) throw new Error(await getMasterErrorMessage(res));
+      await refetchMasters();
+    } catch (e: any) {
+      if (e?.message && !e.message.includes('404')) {
+        showMasterErrorModalRef.current?.('カテゴリマスターの削除', e.message);
+      }
+    }
+  };
+
+  // 品名メーカーマスター CRUD
+  const handleAddItemMaker = async (data: Omit<ItemMakerMaster, 'id'>) => {
+    const nextItem: ItemMakerMaster = {
+      ...data,
+      id: `mkr_${Date.now()}`,
+      code: (data.code || '').trim() || `MKR_${Date.now().toString().slice(-4)}`,
+      name: data.name.trim(),
+      order: Number(data.order) || itemMakersRef.current.length + 1,
+    };
+    const nextList = [...itemMakersRef.current, nextItem].sort((a, b) => a.order - b.order);
+    setItemMakers(nextList);
+    itemMakersRef.current = nextList;
+    saveCachedItemTaxonomy({ makers: nextList });
+    try {
+      const res = await fetch(`${API_BASE_URL}/masters/item-makers`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(nextItem),
+      });
+      if (res.status === 404) {
+        setIsItemTaxonomyLocalFallback(true);
+        return;
+      }
+      if (!res.ok) throw new Error(await getMasterErrorMessage(res));
+      await refetchMasters();
+    } catch (e: any) {
+      if (e?.message && !e.message.includes('404')) {
+        showMasterErrorModalRef.current?.('メーカーマスターの登録', e.message);
+      }
+    }
+  };
+
+  const handleUpdateItemMaker = async (updated: ItemMakerMaster) => {
+    const nextList = itemMakersRef.current
+      .map((x) => (x.id === updated.id ? { ...updated, name: updated.name.trim() } : x))
+      .sort((a, b) => a.order - b.order);
+    setItemMakers(nextList);
+    itemMakersRef.current = nextList;
+    saveCachedItemTaxonomy({ makers: nextList });
+    try {
+      const res = await fetch(`${API_BASE_URL}/masters/item-makers/${updated.id}`, {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(updated),
+      });
+      if (res.status === 404) {
+        setIsItemTaxonomyLocalFallback(true);
+        return;
+      }
+      if (!res.ok) throw new Error(await getMasterErrorMessage(res));
+      await refetchMasters();
+    } catch (e: any) {
+      if (e?.message && !e.message.includes('404')) {
+        showMasterErrorModalRef.current?.('メーカーマスターの更新', e.message);
+      }
+    }
+  };
+
+  const handleDeleteItemMaker = async (id: string) => {
+    const nextList = itemMakersRef.current.filter((x) => x.id !== id);
+    setItemMakers(nextList);
+    itemMakersRef.current = nextList;
+    saveCachedItemTaxonomy({ makers: nextList });
+    try {
+      const res = await fetch(`${API_BASE_URL}/masters/item-makers/${id}`, {
+        method: 'DELETE',
+      });
+      if (res.status === 404) {
+        setIsItemTaxonomyLocalFallback(true);
+        return;
+      }
+      if (!res.ok) throw new Error(await getMasterErrorMessage(res));
+      await refetchMasters();
+    } catch (e: any) {
+      if (e?.message && !e.message.includes('404')) {
+        showMasterErrorModalRef.current?.('メーカーマスターの削除', e.message);
+      }
+    }
+  };
+
+  // CSV / Excel 品名一括登録（専用バルクAPI優先、未反映404時は既存POST/PUTへ安全フォールバック）
+  const handleBulkImportItemMasters = async (
+    rows: ParsedItemImportRow[],
+    duplicateMode: ItemMasterDuplicateMode
+  ): Promise<ItemMasterBulkImportResult> => {
+    const validRows = rows.filter((r) => r.status !== 'error' && r.payload);
+    if (validRows.length === 0) {
+      return { insertedCount: 0, updatedCount: 0, skippedCount: 0 };
+    }
+
+    const requestItems = validRows.map((r) => ({
+      rowNumber: r.rowNumber,
+      existingItemId: r.existingItemId,
+      ...r.payload!,
+    }));
+
+    try {
+      const res = await fetch(`${API_BASE_URL}/masters/item-masters/bulk-import`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          duplicateMode,
+          items: requestItems,
+        }),
+      });
+
+      if (res.ok) {
+        const data = await res.json().catch(() => ({}));
+        await refetchMasters();
+        return {
+          insertedCount: Number(data.insertedCount ?? 0),
+          updatedCount: Number(data.updatedCount ?? 0),
+          skippedCount: Number(data.skippedCount ?? 0),
+          isFallback: false,
+        };
+      }
+
+      if (res.status !== 404) {
+        const errMsg = await getMasterErrorMessage(res);
+        throw new Error(errMsg);
+      }
+    } catch (err: any) {
+      // 404以外のサーバーエラー（バリデーションエラー等）はそのまま通知
+      if (err?.message && !err.message.includes('404') && err.message !== 'Failed to fetch') {
+        throw err;
+      }
+    }
+
+    // バックエンド一括API未反映(404)時のフォールバック: 既存POST/PUTで逐次反映
+    let insertedCount = 0;
+    let updatedCount = 0;
+    let skippedCount = 0;
+
+    for (const row of validRows) {
+      if (row.status === 'skip') {
+        skippedCount += 1;
+        continue;
+      }
+      if (row.status === 'overwrite' && row.existingItemId && row.payload) {
+        const body = normalizeItemMasterRecord(
+          { ...row.payload, id: row.existingItemId },
+          itemClassificationsRef.current,
+          itemCategoriesRef.current,
+          itemMakersRef.current
+        );
+        const putRes = await fetch(`${API_BASE_URL}/masters/item-masters/${row.existingItemId}`, {
+          method: 'PUT',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(body),
+        });
+        if (putRes.ok) updatedCount += 1;
+      } else if (row.status === 'new' && row.payload) {
+        const body = normalizeItemMasterRecord(
+          { ...row.payload, id: `itm_${Date.now()}_${row.rowNumber}` },
+          itemClassificationsRef.current,
+          itemCategoriesRef.current,
+          itemMakersRef.current
+        );
+        const postRes = await fetch(`${API_BASE_URL}/masters/item-masters`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(body),
+        });
+        if (postRes.ok) insertedCount += 1;
+      }
+    }
+
+    await refetchMasters();
+    return { insertedCount, updatedCount, skippedCount, isFallback: true };
   };
 
   // 承認フローマスタ操作
@@ -566,6 +987,10 @@ export function useMasterManagement(
     divisions,
     positions,
     itemMasters,
+    itemClassifications,
+    itemCategories,
+    itemMakers,
+    isItemTaxonomyLocalFallback,
     approvalFlows,
     refetchMasters,
     handleAddOffice,
@@ -580,6 +1005,16 @@ export function useMasterManagement(
     handleAddItemMaster,
     handleUpdateItemMaster,
     handleDeleteItemMaster,
+    handleAddItemClassification,
+    handleUpdateItemClassification,
+    handleDeleteItemClassification,
+    handleAddItemCategory,
+    handleUpdateItemCategory,
+    handleDeleteItemCategory,
+    handleAddItemMaker,
+    handleUpdateItemMaker,
+    handleDeleteItemMaker,
+    handleBulkImportItemMasters,
     handleAddApprovalFlow,
     handleUpdateApprovalFlow,
     handleDeleteApprovalFlow,

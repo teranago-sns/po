@@ -411,18 +411,65 @@ export interface PurchaseOrderItem {
   note?: string;        // 備考
 }
 
+export interface ItemClassificationMaster {
+  id: string;
+  code: string;         // 例: CLS_REPLENISH, CLS_ORDER
+  name: string;         // 例: 補充, 発注
+  order: number;
+  description?: string;
+}
+
+export interface ItemCategoryMaster {
+  id: string;
+  code: string;         // 例: CAT_PARTS, CAT_EG, CAT_SENSOR
+  name: string;         // 例: 部品, EG, センサー
+  order: number;
+  description?: string;
+}
+
+export interface ItemMakerMaster {
+  id: string;
+  code: string;         // 例: MKR_001
+  name: string;         // 例: メーカー名
+  order: number;
+  description?: string;
+}
+
+export type ItemMasterDuplicateMode = 'skip' | 'overwrite';
+
+export interface ItemMasterBulkImportResult {
+  insertedCount: number;
+  updatedCount: number;
+  skippedCount: number;
+  errors?: Array<{ rowNumber: number; message: string }>;
+  isFallback?: boolean;
+}
+
 export interface ItemMaster {
   id: string;
-  name: string;         // 品名
-  category?: string;    // 分類・カテゴリ
-  defaultUnitPrice?: number; // 標準単価
-  unitPrice?: number;   // 単価（後方互換・DBカラム差異吸収用）
-  unit?: string;        // 単位（個、式、本など）
-  code?: string;        // 品名コード
-  description?: string; // 備考・説明
-  spec?: string;        // 仕様・規格
-  minStock?: number;    // 最小在庫
-  currentStock?: number;// 現在在庫
+  name: string;                 // 品名
+  /** 分類マスター連携（補充 / 発注 等） */
+  classificationId?: string;
+  classificationCode?: string;
+  classificationName?: string;
+  /** カテゴリマスター連携（部品 / EG / センサー 等） */
+  itemCategoryId?: string;
+  itemCategoryCode?: string;
+  itemCategoryName?: string;
+  /** メーカーマスター連携 */
+  makerId?: string;
+  makerCode?: string;
+  makerName?: string;
+  /** 後方互換用の旧分類・カテゴリ文字列 */
+  category?: string;
+  defaultUnitPrice?: number;    // 標準単価
+  unitPrice?: number;           // 単価（後方互換・DBカラム差異吸収用）
+  unit?: string;                // 単位（個、式、本など）
+  code?: string;                // 品番・品名コード
+  description?: string;         // 備考・説明
+  spec?: string;                // 仕様・規格
+  minStock?: number;            // 最小在庫
+  currentStock?: number;        // 現在在庫
 }
 
 export interface WorkflowApplication {
