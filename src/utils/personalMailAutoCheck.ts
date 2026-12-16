@@ -18,7 +18,14 @@ import {
   PersonalMailHeaderPayload,
   PersonalMailImportantRule,
 } from '../types/personalMail';
-import { loadLocalMails, mergeSyncedHeaders } from './personalMailDb';
+import {
+  cleanupExcludedLocalMails,
+  loadExcludedCleanupPreferences,
+  loadLocalMails,
+  loadPurgedExcludedUidls,
+  mergeSyncedHeaders,
+  prunePurgedExcludedUidls,
+} from './personalMailDb';
 import {
   fetchMyMailExcludeRules,
   findMatchingExcludeRule,
@@ -212,7 +219,8 @@ export async function runBackgroundPersonalMailCheck(params: {
 
   try {
     const localMails = await loadLocalMails(userId, accountId);
-    const knownUidls = localMails.map((m) => m.uidl);
+    const purgedUidls = loadPurgedExcludedUidls(userId, accountId);
+    const knownUidls = Array.from(new Set([...localMails.map((m) => m.uidl), ...purgedUidls]));
     const existingUidlSet = new Set(knownUidls);
 
     const syncRes = await fetch(`${API_BASE_URL}/personal-mail/me/sync-headers`, {
@@ -374,15 +382,34 @@ export async function runBackgroundPersonalMailCheck(params: {
       }
     }
 
-    const mergedUidls = new Set(merged.map((m) => m.uidl));
+    let finalMails = merged;
+    const cleanupPrefs = loadExcludedCleanupPreferences(userId);
+    if (cleanupPrefs.autoCleanupDays > 0) {
+      const cleanupRes = await cleanupExcludedLocalMails(
+        userId,
+        accountId,
+        cleanupPrefs.autoCleanupDays
+      );
+      if (cleanupRes.removedCount > 0) {
+        finalMails = cleanupRes.allMails;
+      }
+    }
+
+    const remainingPurgedUidls = prunePurgedExcludedUidls(userId, accountId, activeServerUidls);
+    const remainingPurgedSet = new Set(remainingPurgedUidls);
+
+    const mergedUidls = new Set(finalMails.map((m) => m.uidl));
     const unloadedServerCount =
       activeServerUidls.length > 0
-        ? activeServerUidls.filter((u) => !mergedUidls.has(String(u))).length
+        ? activeServerUidls.filter((u) => {
+            const su = String(u);
+            return !mergedUidls.has(su) && !remainingPurgedSet.has(su);
+          }).length
         : typeof serverTotalCount === 'number'
-        ? Math.max(0, serverTotalCount - merged.length)
+        ? Math.max(0, serverTotalCount - finalMails.length - remainingPurgedSet.size)
         : undefined;
 
-    const unreadCount = merged.filter((m) => !m.isHiddenLocally && !m.isRead).length;
+    const unreadCount = finalMails.filter((m) => !m.isHiddenLocally && !m.isRead).length;
     const latestNotifiable = notifiableHeaders[0];
 
     recordPersonalMailSyncedNow(userId, accountId);
@@ -402,7 +429,7 @@ export async function runBackgroundPersonalMailCheck(params: {
       syncedAt,
       serverTotalCount,
       unloadedServerCount,
-      mergedMails: merged,
+      mergedMails: finalMails,
     };
 
     if (typeof window !== 'undefined') {

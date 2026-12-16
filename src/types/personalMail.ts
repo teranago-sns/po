@@ -268,6 +268,21 @@ export interface PersonalMailAutoCheckPreferences {
   pushOnImportantMail: boolean;
 }
 
+/** 除外メール手動クリーンアップの対象モード */
+export type ExcludedMailCleanupMode =
+  | 'older_than_30d'
+  | 'older_than_7d'
+  | 'missing_on_server'
+  | 'all';
+
+/** 除外メール自動クリーンアップの保持日数（0: OFF[手動のみ] / 7 / 30 / 90日） */
+export type ExcludedMailAutoCleanupDays = 0 | 7 | 30 | 90;
+
+/** 除外メールの自動クリーンアップ設定（端末ローカル保存） */
+export interface PersonalMailExcludedCleanupPreferences {
+  autoCleanupDays: ExcludedMailAutoCleanupDays;
+}
+
 /** 自動除外ルールの適用スコープ（全社 / 拠点 / 個人） */
 export type MailExcludeRuleScope = 'global' | 'office' | 'user';
 

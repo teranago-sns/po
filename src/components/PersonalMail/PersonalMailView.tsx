@@ -35,10 +35,16 @@ import {
   Filter,
   Clock,
   Bell,
+  MoreVertical,
+  Globe,
+  SlidersHorizontal,
+  RotateCcw,
 } from 'lucide-react';
 import { API_BASE_URL } from '../../config/api';
 import { AttachmentFile, CalendarEvent, EventType, User } from '../../types';
 import {
+  ExcludedMailAutoCleanupDays,
+  ExcludedMailCleanupMode,
   LocalMailDraftRecord,
   LocalPersonalMailRecord,
   LocalSentMailRecord,
@@ -47,6 +53,7 @@ import {
   PersonalMailAutoCheckInterval,
   PersonalMailAutoCheckPreferences,
   PersonalMailBodyPayload,
+  PersonalMailExcludedCleanupPreferences,
   PersonalMailExcludeRule,
   PersonalMailExcludeRuleDraft,
   PersonalMailFlagItem,
@@ -59,21 +66,28 @@ import {
 import {
   applyServerMailFlags,
   bulkExcludeLocalMails,
+  bulkRestoreLocalMails,
   bulkStarLocalMails,
+  cleanupExcludedLocalMails,
   clearLocalMailCacheForUser,
   deleteLocalDraft,
   deleteLocalSentMail,
+  filterExcludedMailsForCleanup,
   getDisplayableAttachments,
   getMailPlainText,
+  loadExcludedCleanupPreferences,
   loadLocalDrafts,
   loadLocalMailMeta,
   loadLocalMails,
   loadLocalSentMails,
   loadMailAutoCheckPreferences,
   loadMailSendPreferences,
+  loadPurgedExcludedUidls,
   mergeSyncedHeaders,
   normalizeMailAddressList,
   patchLocalMailRecord,
+  prunePurgedExcludedUidls,
+  saveExcludedCleanupPreferences,
   saveFetchedMailBody,
   saveMailAutoCheckPreferences,
   saveMailSendPreferences,
@@ -277,7 +291,20 @@ export const PersonalMailView: React.FC<PersonalMailViewProps> = ({
   const [isSyncing, setIsSyncing] = useState(false);
   const [isLoadingOlder, setIsLoadingOlder] = useState(false);
   const [syncError, setSyncError] = useState<string | null>(null);
-  const [toast, setToast] = useState<{ type: 'success' | 'info' | 'error'; text: string } | null>(null);
+  const [toast, setToast] = useState<{
+    type: 'success' | 'info' | 'error';
+    text: string;
+    actionLabel?: string;
+    onAction?: () => void | Promise<void>;
+  } | null>(null);
+
+  // 一覧行のクイックメニュー（⋮ボタン / PC右クリック共通）
+  const [mailActionMenu, setMailActionMenu] = useState<{
+    mail: LocalPersonalMailRecord;
+    x: number;
+    y: number;
+  } | null>(null);
+  const [quickExcludingUidl, setQuickExcludingUidl] = useState<string | null>(null);
 
   const [searchQuery, setSearchQuery] = useState('');
   const [folderMode, setFolderMode] = useState<'inbox' | 'sent' | 'drafts'>('inbox');
@@ -296,12 +323,21 @@ export const PersonalMailView: React.FC<PersonalMailViewProps> = ({
   const [autoCheckPrefs, setAutoCheckPrefs] = useState<PersonalMailAutoCheckPreferences>(() =>
     loadMailAutoCheckPreferences(String(currentUser.id))
   );
+  const [excludedCleanupPrefs, setExcludedCleanupPrefs] =
+    useState<PersonalMailExcludedCleanupPreferences>(() =>
+      loadExcludedCleanupPreferences(String(currentUser.id))
+    );
   const [isPrefsModalOpen, setIsPrefsModalOpen] = useState(false);
   const [prefsDraftSignature, setPrefsDraftSignature] = useState('');
   const [prefsDraftAutoBcc, setPrefsDraftAutoBcc] = useState(true);
   const [prefsDraftInterval, setPrefsDraftInterval] = useState<PersonalMailAutoCheckInterval>(0);
   const [prefsDraftToastOnNew, setPrefsDraftToastOnNew] = useState(false);
   const [prefsDraftPushOnImportant, setPrefsDraftPushOnImportant] = useState(false);
+  const [prefsDraftAutoCleanupDays, setPrefsDraftAutoCleanupDays] =
+    useState<ExcludedMailAutoCleanupDays>(0);
+  const [cleanupMode, setCleanupMode] = useState<ExcludedMailCleanupMode>('older_than_30d');
+  const [isConfirmingCleanup, setIsConfirmingCleanup] = useState(false);
+  const [isRunningCleanup, setIsRunningCleanup] = useState(false);
 
   // 本文取得状態
   const [fetchingBodyUidl, setFetchingBodyUidl] = useState<string | null>(null);
@@ -386,16 +422,93 @@ export const PersonalMailView: React.FC<PersonalMailViewProps> = ({
     useState<PersonalMailImportantRuleDraft | null>(null);
 
   const toastTimerRef = useRef<number | null>(null);
-  const showToast = useCallback((type: 'success' | 'info' | 'error', text: string) => {
-    setToast({ type, text });
-    if (toastTimerRef.current !== null) {
-      window.clearTimeout(toastTimerRef.current);
-    }
-    toastTimerRef.current = window.setTimeout(() => {
-      setToast(null);
-      toastTimerRef.current = null;
-    }, 3500);
+  const showToast = useCallback(
+    (
+      type: 'success' | 'info' | 'error',
+      text: string,
+      options?: {
+        actionLabel?: string;
+        onAction?: () => void | Promise<void>;
+        durationMs?: number;
+      }
+    ) => {
+      setToast({
+        type,
+        text,
+        actionLabel: options?.actionLabel,
+        onAction: options?.onAction,
+      });
+      if (toastTimerRef.current !== null) {
+        window.clearTimeout(toastTimerRef.current);
+      }
+      const duration = options?.durationMs ?? (options?.onAction ? 7000 : 3500);
+      toastTimerRef.current = window.setTimeout(() => {
+        setToast(null);
+        toastTimerRef.current = null;
+      }, duration);
+    },
+    []
+  );
+
+  // 一覧クイックメニューの開閉（画面端クランプ・Escape/リサイズで自動クローズ）
+  const closeMailActionMenu = useCallback(() => {
+    setMailActionMenu(null);
   }, []);
+
+  const openMailActionMenuAt = useCallback(
+    (mail: LocalPersonalMailRecord, desiredX: number, desiredY: number, flipAnchorTop?: number) => {
+      const MENU_W = 268;
+      const MENU_H = 340;
+      const vw = typeof window !== 'undefined' ? window.innerWidth : 1024;
+      const vh = typeof window !== 'undefined' ? window.innerHeight : 768;
+      const x = Math.min(Math.max(8, desiredX), Math.max(8, vw - MENU_W - 8));
+      let y = desiredY;
+      if (y + MENU_H > vh - 8) {
+        y =
+          typeof flipAnchorTop === 'number'
+            ? Math.max(8, flipAnchorTop - MENU_H - 6)
+            : Math.max(8, desiredY - MENU_H);
+      }
+      setMailActionMenu({ mail, x, y });
+    },
+    []
+  );
+
+  const handleOpenMailRowMenu = useCallback(
+    (mail: LocalPersonalMailRecord, e: React.MouseEvent<HTMLButtonElement>) => {
+      e.stopPropagation();
+      if (mailActionMenu?.mail.uidl === mail.uidl) {
+        setMailActionMenu(null);
+        return;
+      }
+      const rect = e.currentTarget.getBoundingClientRect();
+      openMailActionMenuAt(mail, rect.right - 268, rect.bottom + 6, rect.top);
+    },
+    [mailActionMenu, openMailActionMenuAt]
+  );
+
+  const handleOpenMailContextMenu = useCallback(
+    (mail: LocalPersonalMailRecord, e: React.MouseEvent) => {
+      e.preventDefault();
+      e.stopPropagation();
+      openMailActionMenuAt(mail, e.clientX, e.clientY);
+    },
+    [openMailActionMenuAt]
+  );
+
+  useEffect(() => {
+    if (!mailActionMenu) return;
+    const handleKeyDown = (ev: KeyboardEvent) => {
+      if (ev.key === 'Escape') setMailActionMenu(null);
+    };
+    const handleResize = () => setMailActionMenu(null);
+    window.addEventListener('keydown', handleKeyDown);
+    window.addEventListener('resize', handleResize);
+    return () => {
+      window.removeEventListener('keydown', handleKeyDown);
+      window.removeEventListener('resize', handleResize);
+    };
+  }, [mailActionMenu]);
 
   // Blob URL クリーンアップ
   const revokePreviewBlobUrl = useCallback(() => {
@@ -557,6 +670,8 @@ export const PersonalMailView: React.FC<PersonalMailViewProps> = ({
       setSentMails(localSentList);
       setDrafts(localDraftList);
       setSendPrefs(loadMailSendPreferences(userId));
+      const loadedCleanupPrefs = loadExcludedCleanupPreferences(userId);
+      setExcludedCleanupPrefs(loadedCleanupPrefs);
       setLastSyncedAt(meta?.lastSyncedAt || null);
       setServerTotalCount(typeof meta?.lastServerTotalCount === 'number' ? meta.lastServerTotalCount : null);
       setUnloadedServerCount(
@@ -568,21 +683,30 @@ export const PersonalMailView: React.FC<PersonalMailViewProps> = ({
         fetchAndApplyServerFlags(localList),
         fetchMyMailExcludeRules(userId),
       ]);
-      if (!cancelled) {
-        if (syncedWithFlags) {
-          setMails(syncedWithFlags);
-        }
-        setPersonalExcludeRules(excludeRes.personalRules);
-        setOrgExcludeRules(excludeRes.orgRules);
-        setDisabledOrgRuleIds(excludeRes.disabledOrgRuleIds);
-        setIsExcludeRulesLocalFallback(Boolean(excludeRes.isLocalFallback));
-        effectiveExcludeRulesRef.current = getEffectiveExcludeRules(
-          excludeRes.personalRules,
-          excludeRes.orgRules,
-          excludeRes.disabledOrgRuleIds
+      if (cancelled) return;
+      let nextMails = syncedWithFlags || localList;
+      if (loadedCleanupPrefs.autoCleanupDays > 0) {
+        const cleanupRes = await cleanupExcludedLocalMails(
+          userId,
+          accountId,
+          loadedCleanupPrefs.autoCleanupDays
         );
-        setIsInitialLoading(false);
+        if (cleanupRes.removedCount > 0) {
+          nextMails = cleanupRes.allMails;
+        }
       }
+      if (cancelled) return;
+      setMails(nextMails);
+      setPersonalExcludeRules(excludeRes.personalRules);
+      setOrgExcludeRules(excludeRes.orgRules);
+      setDisabledOrgRuleIds(excludeRes.disabledOrgRuleIds);
+      setIsExcludeRulesLocalFallback(Boolean(excludeRes.isLocalFallback));
+      effectiveExcludeRulesRef.current = getEffectiveExcludeRules(
+        excludeRes.personalRules,
+        excludeRes.orgRules,
+        excludeRes.disabledOrgRuleIds
+      );
+      setIsInitialLoading(false);
     };
 
     hydrate();
@@ -645,7 +769,8 @@ export const PersonalMailView: React.FC<PersonalMailViewProps> = ({
     setSyncError(null);
     enterPersonalMailBusySection();
     try {
-      const knownUidls = mails.map((m) => m.uidl);
+      const purgedUidls = loadPurgedExcludedUidls(userId, accountId);
+      const knownUidls = Array.from(new Set([...mails.map((m) => m.uidl), ...purgedUidls]));
       const res = await fetch(`${API_BASE_URL}/personal-mail/me/sync-headers`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -730,16 +855,40 @@ export const PersonalMailView: React.FC<PersonalMailViewProps> = ({
         totalCount,
         serverFlagsMapRef.current
       );
-      setMails(merged);
+      let finalMails = merged;
+      if (excludedCleanupPrefs.autoCleanupDays > 0) {
+        const cleanupRes = await cleanupExcludedLocalMails(
+          userId,
+          accountId,
+          excludedCleanupPrefs.autoCleanupDays
+        );
+        if (cleanupRes.removedCount > 0) {
+          finalMails = cleanupRes.allMails;
+          if (selectedUidl && cleanupRes.removedUidls.includes(selectedUidl)) {
+            setSelectedUidl(null);
+          }
+        }
+      }
+      setMails(finalMails);
       setLastSyncedAt(syncedAt);
       if (typeof totalCount === 'number') {
         setServerTotalCount(totalCount);
       }
-      const mergedUidls = new Set(merged.map((m) => m.uidl));
+      const remainingPurgedSet = new Set(
+        prunePurgedExcludedUidls(userId, accountId, activeServerUidls)
+      );
+      const mergedUidls = new Set(finalMails.map((m) => m.uidl));
       if (activeServerUidls.length > 0) {
-        setUnloadedServerCount(activeServerUidls.filter((u) => !mergedUidls.has(String(u))).length);
+        setUnloadedServerCount(
+          activeServerUidls.filter((u) => {
+            const su = String(u);
+            return !mergedUidls.has(su) && !remainingPurgedSet.has(su);
+          }).length
+        );
       } else if (typeof totalCount === 'number') {
-        setUnloadedServerCount(Math.max(0, totalCount - merged.length));
+        setUnloadedServerCount(
+          Math.max(0, totalCount - finalMails.length - remainingPurgedSet.size)
+        );
       }
 
       const autoFlagsToPush = [...autoImportantFlags, ...autoExcludedFlags];
@@ -786,6 +935,8 @@ export const PersonalMailView: React.FC<PersonalMailViewProps> = ({
     fetchAndApplyServerFlags,
     refreshExcludeRules,
     pushMailFlagsToServer,
+    excludedCleanupPrefs.autoCleanupDays,
+    selectedUidl,
   ]);
 
   // 保存済みの中で一番古いメールよりさらに過去の80件を読み込む
@@ -795,7 +946,8 @@ export const PersonalMailView: React.FC<PersonalMailViewProps> = ({
     setSyncError(null);
     enterPersonalMailBusySection();
     try {
-      const knownUidls = mails.map((m) => m.uidl);
+      const purgedUidls = loadPurgedExcludedUidls(userId, accountId);
+      const knownUidls = Array.from(new Set([...mails.map((m) => m.uidl), ...purgedUidls]));
       // サーバー上に残っている保存済みメールのうち最古のものを基準にする（無ければ保存済み最古）
       const activeLoadedMails = mails.filter((m) => !m.missingOnServer);
       const oldestMail =
@@ -887,12 +1039,18 @@ export const PersonalMailView: React.FC<PersonalMailViewProps> = ({
         pushMailFlagsToServer(autoFlagsToPush);
       }
 
+      const remainingPurgedSet = new Set(
+        prunePurgedExcludedUidls(userId, accountId, activeServerUidls)
+      );
       const mergedUidls = new Set(merged.map((m) => m.uidl));
       const nextRemaining =
         activeServerUidls.length > 0
-          ? activeServerUidls.filter((u) => !mergedUidls.has(String(u))).length
+          ? activeServerUidls.filter((u) => {
+              const su = String(u);
+              return !mergedUidls.has(su) && !remainingPurgedSet.has(su);
+            }).length
           : typeof totalCount === 'number'
-          ? Math.max(0, totalCount - merged.length)
+          ? Math.max(0, totalCount - merged.length - remainingPurgedSet.size)
           : 0;
       setUnloadedServerCount(nextRemaining);
 
@@ -1055,12 +1213,152 @@ export const PersonalMailView: React.FC<PersonalMailViewProps> = ({
   }, [refreshExcludeRules]);
 
   const openExcludeRuleFromMail = useCallback(
-    (mail: LocalPersonalMailRecord) => {
-      setExcludeRuleInitialDraft(buildRuleDraftFromMail(mail, 'fromAddress'));
+    (
+      mail: LocalPersonalMailRecord,
+      preset: 'fromAddress' | 'fromDomain' | 'subject' = 'fromAddress'
+    ) => {
+      setExcludeRuleInitialDraft(buildRuleDraftFromMail(mail, preset));
       setIsExcludeRulesModalOpen(true);
       refreshExcludeRules();
     },
     [refreshExcludeRules]
+  );
+
+  // リストのクイックメニュー／右クリックから「この差出人を即自動除外」（元に戻す対応）
+  const handleQuickAutoExcludeSender = useCallback(
+    async (mail: LocalPersonalMailRecord) => {
+      if (!accountId || quickExcludingUidl) return;
+      const fromList = normalizeMailAddressList(mail.from, mail.fromText);
+      const primaryAddr = fromList[0]?.address?.trim() || '';
+      if (!primaryAddr) {
+        openExcludeRuleFromMail(mail, 'subject');
+        return;
+      }
+
+      setQuickExcludingUidl(mail.uidl);
+      try {
+        const lowerAddr = primaryAddr.toLowerCase();
+        // 同一差出人アドレス完全一致の有効な個人ルールが既に存在する場合は重複作成せず再利用
+        const existingRule = personalExcludeRules.find(
+          (r) =>
+            r.isEnabled &&
+            (r.conditions?.fromAddress || '').trim().toLowerCase() === lowerAddr &&
+            !(r.conditions?.fromDomain || '').trim() &&
+            !(r.conditions?.subjectContains || '').trim() &&
+            !(r.conditions?.toOrCcContains || '').trim()
+        );
+
+        let targetRule = existingRule || null;
+        let createdRule: PersonalMailExcludeRule | null = null;
+
+        if (!targetRule) {
+          const draft = buildRuleDraftFromMail(mail, 'fromAddress');
+          const res = await createMyMailExcludeRule(userId, draft, currentUser.name);
+          targetRule = res.rule;
+          createdRule = res.rule;
+          setPersonalExcludeRules((prev) => [
+            res.rule,
+            ...prev.filter((r) => r.id !== res.rule.id),
+          ]);
+          setIsExcludeRulesLocalFallback(res.isLocalFallback);
+        }
+
+        // 受信箱の同一条件メールを未読状態を維持したまま一括除外（重要ルール該当メールは保護）
+        const activeImportantRules = effectiveImportantRulesRef.current;
+        const matched = mails.filter(
+          (m) =>
+            !m.isHiddenLocally &&
+            Boolean(findMatchingExcludeRule(m, [targetRule!])) &&
+            !(activeImportantRules.length > 0 && findMatchingImportantRule(m, activeImportantRules))
+        );
+
+        const targetUidls = matched.map((m) => m.uidl);
+        if (targetUidls.length > 0) {
+          const { allMails } = await bulkExcludeLocalMails(userId, accountId, targetUidls);
+          setMails(allMails);
+          if (selectedUidl && targetUidls.includes(selectedUidl)) {
+            setSelectedUidl(null);
+          }
+          const flagItems: PersonalMailFlagItem[] = matched.map((m) => ({
+            uidl: m.uidl,
+            isRead: m.isRead,
+            isStarred: m.isStarred,
+            isExcluded: true,
+          }));
+          pushMailFlagsToServer(flagItems);
+        }
+
+        const matchedImportant =
+          activeImportantRules.length > 0 && Boolean(findMatchingImportantRule(mail, activeImportantRules));
+
+        const summaryText = createdRule
+          ? targetUidls.length > 0
+            ? `「${primaryAddr}」を自動除外に登録し、受信箱の ${targetUidls.length}件 を除外しました。`
+            : matchedImportant
+            ? `「${primaryAddr}」を自動除外に登録しました（重要ルール該当メールは除外されません）。`
+            : `「${primaryAddr}」を自動除外に登録しました。`
+          : targetUidls.length > 0
+          ? `既存の自動除外ルールを適用し、受信箱の ${targetUidls.length}件 を除外しました。`
+          : `「${primaryAddr}」はすでに自動除外ルールに登録済みです。`;
+
+        const canUndo = Boolean(createdRule || targetUidls.length > 0);
+        showToast(
+          'success',
+          summaryText,
+          canUndo
+            ? {
+                actionLabel: '元に戻す',
+                durationMs: 7500,
+                onAction: async () => {
+                  try {
+                    if (createdRule) {
+                      const delRes = await deleteMyMailExcludeRule(userId, createdRule.id);
+                      setPersonalExcludeRules((prev) =>
+                        prev.filter((r) => r.id !== createdRule!.id)
+                      );
+                      setIsExcludeRulesLocalFallback(delRes.isLocalFallback);
+                    }
+                    if (targetUidls.length > 0) {
+                      const { allMails: restoredAll } = await bulkRestoreLocalMails(
+                        userId,
+                        accountId,
+                        targetUidls
+                      );
+                      setMails(restoredAll);
+                      const restoreFlags: PersonalMailFlagItem[] = matched.map((m) => ({
+                        uidl: m.uidl,
+                        isRead: m.isRead,
+                        isStarred: m.isStarred,
+                        isExcluded: false,
+                      }));
+                      pushMailFlagsToServer(restoreFlags);
+                    }
+                    showToast('info', '自動除外を取り消し、元の状態へ戻しました。');
+                  } catch (undoErr: any) {
+                    showToast('error', undoErr?.message || '取り消し処理に失敗しました。');
+                  }
+                },
+              }
+            : undefined
+        );
+      } catch (err: any) {
+        showToast('error', err?.message || '自動除外ルールの登録に失敗しました。');
+      } finally {
+        setQuickExcludingUidl(null);
+      }
+    },
+    [
+      accountId,
+      quickExcludingUidl,
+      openExcludeRuleFromMail,
+      personalExcludeRules,
+      userId,
+      currentUser.name,
+      mails,
+      selectedUidl,
+      pushMailFlagsToServer,
+      showToast,
+    ]
   );
 
   // 自動重要メールルール（個人専用）の保存（localStorage + User.preferences で他端末同期）
@@ -1519,10 +1817,38 @@ export const PersonalMailView: React.FC<PersonalMailViewProps> = ({
     setPrefsDraftInterval(autoCheckPrefs.intervalMinutes);
     setPrefsDraftToastOnNew(autoCheckPrefs.showToastOnNewMail);
     setPrefsDraftPushOnImportant(autoCheckPrefs.pushOnImportantMail);
+    setPrefsDraftAutoCleanupDays(excludedCleanupPrefs.autoCleanupDays);
+    setIsConfirmingCleanup(false);
     setIsPrefsModalOpen(true);
   };
 
-  const handleSaveSendPrefs = (e: React.FormEvent) => {
+  // メール設定モーダルから手動クリーンアップを実行
+  const handleRunExcludedCleanup = async () => {
+    if (!accountId || isRunningCleanup) return;
+    setIsRunningCleanup(true);
+    try {
+      const res = await cleanupExcludedLocalMails(userId, accountId, cleanupMode);
+      setIsConfirmingCleanup(false);
+      if (res.removedCount > 0) {
+        setMails(res.allMails);
+        if (selectedUidl && res.removedUidls.includes(selectedUidl)) {
+          setSelectedUidl(null);
+        }
+        showToast(
+          'success',
+          `除外メール ${res.removedCount}件 をこの端末からクリーンアップしました（メールサーバー上の原本は維持されます）。`
+        );
+      } else {
+        showToast('info', '選択条件に該当する除外メールはありませんでした。');
+      }
+    } catch (err: any) {
+      showToast('error', err?.message || '除外メールのクリーンアップに失敗しました。');
+    } finally {
+      setIsRunningCleanup(false);
+    }
+  };
+
+  const handleSaveSendPrefs = async (e: React.FormEvent) => {
     e.preventDefault();
     const nextSend: PersonalMailSendPreferences = {
       signature: prefsDraftSignature,
@@ -1533,18 +1859,49 @@ export const PersonalMailView: React.FC<PersonalMailViewProps> = ({
       showToastOnNewMail: prefsDraftInterval === 5 ? prefsDraftToastOnNew : false,
       pushOnImportantMail: prefsDraftInterval === 5 ? prefsDraftPushOnImportant : false,
     };
+    const nextCleanup: PersonalMailExcludedCleanupPreferences = {
+      autoCleanupDays: prefsDraftAutoCleanupDays,
+    };
     saveMailSendPreferences(userId, nextSend);
     saveMailAutoCheckPreferences(userId, nextAutoCheck);
+    saveExcludedCleanupPreferences(userId, nextCleanup);
     setSendPrefs(nextSend);
     setAutoCheckPrefs(nextAutoCheck);
+    setExcludedCleanupPrefs(nextCleanup);
     setIsPrefsModalOpen(false);
+
+    let autoCleanedCount = 0;
+    if (nextCleanup.autoCleanupDays > 0 && accountId) {
+      const cleanupRes = await cleanupExcludedLocalMails(
+        userId,
+        accountId,
+        nextCleanup.autoCleanupDays
+      );
+      if (cleanupRes.removedCount > 0) {
+        autoCleanedCount = cleanupRes.removedCount;
+        setMails(cleanupRes.allMails);
+        if (selectedUidl && cleanupRes.removedUidls.includes(selectedUidl)) {
+          setSelectedUidl(null);
+        }
+      }
+    }
+
+    const tags: string[] = [];
+    if (nextAutoCheck.intervalMinutes === 5) {
+      tags.push(
+        nextAutoCheck.pushOnImportantMail ? '5分定期チェック・重要★Web Push ON' : '5分定期チェック ON'
+      );
+    }
+    if (nextCleanup.autoCleanupDays > 0) {
+      tags.push(
+        autoCleanedCount > 0
+          ? `除外自動整理(${nextCleanup.autoCleanupDays}日)・${autoCleanedCount}件整理済み`
+          : `除外自動整理(${nextCleanup.autoCleanupDays}日) ON`
+      );
+    }
     showToast(
       'success',
-      nextAutoCheck.intervalMinutes === 5
-        ? nextAutoCheck.pushOnImportantMail
-          ? 'メール設定を保存しました（5分定期チェック・重要★Web Push ON）。'
-          : 'メール設定を保存しました（5分ごとの定期チェック ON）。'
-        : 'メール設定を保存しました。'
+      tags.length > 0 ? `メール設定を保存しました（${tags.join(' / ')}）。` : 'メール設定を保存しました。'
     );
   };
 
@@ -1953,13 +2310,35 @@ export const PersonalMailView: React.FC<PersonalMailViewProps> = ({
                 )}
                 <span className="leading-snug">{toast.text}</span>
               </div>
-              <button
-                type="button"
-                onClick={() => setToast(null)}
-                className="p-0.5 opacity-75 hover:opacity-100 cursor-pointer shrink-0"
-              >
-                <X className="w-3.5 h-3.5" />
-              </button>
+              <div className="flex items-center gap-1.5 shrink-0">
+                {toast.actionLabel && toast.onAction && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const fn = toast.onAction;
+                      setToast(null);
+                      fn?.();
+                    }}
+                    className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-[11px] font-bold transition-colors cursor-pointer whitespace-nowrap ${
+                      toast.type === 'success'
+                        ? 'bg-emerald-600 text-white hover:bg-emerald-700'
+                        : toast.type === 'error'
+                        ? 'bg-rose-600 text-white hover:bg-rose-700'
+                        : 'bg-white/20 text-white hover:bg-white/30'
+                    }`}
+                  >
+                    <RotateCcw className="w-3 h-3" />
+                    <span>{toast.actionLabel}</span>
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={() => setToast(null)}
+                  className="p-0.5 opacity-75 hover:opacity-100 cursor-pointer shrink-0"
+                >
+                  <X className="w-3.5 h-3.5" />
+                </button>
+              </div>
             </div>
           )}
         </div>
@@ -2084,6 +2463,25 @@ export const PersonalMailView: React.FC<PersonalMailViewProps> = ({
                     {tab.label}
                   </button>
                 ))}
+              </div>
+            )}
+
+            {folderMode === 'inbox' && filterMode === 'excluded' && excludedMails.length > 0 && (
+              <div className="flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-lg bg-slate-100 border border-slate-200/80 text-[11px]">
+                <span className="text-slate-600 font-medium truncate">
+                  除外中 {excludedMails.length}件
+                  {excludedCleanupPrefs.autoCleanupDays > 0
+                    ? `（${excludedCleanupPrefs.autoCleanupDays}日自動整理）`
+                    : ''}
+                </span>
+                <button
+                  type="button"
+                  onClick={openPrefsModal}
+                  className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md font-bold text-rose-700 bg-white hover:bg-rose-50 border border-rose-200 transition-colors cursor-pointer shrink-0 whitespace-nowrap"
+                >
+                  <Trash2 className="w-3 h-3" />
+                  <span>クリーンアップ</span>
+                </button>
               </div>
             )}
           </div>
@@ -2249,13 +2647,17 @@ export const PersonalMailView: React.FC<PersonalMailViewProps> = ({
             ) : (
               filteredMails.map((mail) => {
                 const isSelected = selectedUidl === mail.uidl;
+                const isMenuOpen = mailActionMenu?.mail.uidl === mail.uidl;
                 const senderName = extractSenderDisplay(mail);
                 return (
                   <div
                     key={mail.uidl}
                     onClick={() => handleSelectMail(mail)}
-                    className={`px-3.5 py-3 cursor-pointer transition-colors relative ${
-                      isSelected
+                    onContextMenu={(e) => handleOpenMailContextMenu(mail, e)}
+                    className={`group px-3.5 py-3 cursor-pointer transition-colors relative ${
+                      isMenuOpen
+                        ? 'bg-indigo-50/80 ring-1 ring-inset ring-indigo-300 border-l-4 border-l-indigo-500'
+                        : isSelected
                         ? 'bg-indigo-50/90 border-l-4 border-l-indigo-600'
                         : !mail.isRead
                         ? 'bg-white hover:bg-slate-50 border-l-4 border-l-indigo-400/70'
@@ -2295,7 +2697,7 @@ export const PersonalMailView: React.FC<PersonalMailViewProps> = ({
                       >
                         {mail.subject || '(件名なし)'}
                       </p>
-                      <div className="flex items-center gap-1 shrink-0">
+                      <div className="flex items-center gap-0.5 shrink-0">
                         <button
                           type="button"
                           onClick={(e) => handleToggleStar(mail, e)}
@@ -2325,6 +2727,19 @@ export const PersonalMailView: React.FC<PersonalMailViewProps> = ({
                           ) : (
                             <Archive className="w-3.5 h-3.5" />
                           )}
+                        </button>
+                        <button
+                          type="button"
+                          onClick={(e) => handleOpenMailRowMenu(mail, e)}
+                          className={`p-0.5 rounded cursor-pointer transition-colors ${
+                            isMenuOpen
+                              ? 'bg-indigo-100 text-indigo-700'
+                              : 'text-slate-300 hover:bg-slate-200/80 hover:text-slate-700 group-hover:text-slate-500'
+                          }`}
+                          title="クイックメニュー（自動除外・自動重要・操作 / PCでは右クリックでも開けます）"
+                          aria-label="メールのクイックメニューを開く"
+                        >
+                          <MoreVertical className="w-3.5 h-3.5" />
                         </button>
                       </div>
                     </div>
@@ -3085,7 +3500,7 @@ export const PersonalMailView: React.FC<PersonalMailViewProps> = ({
             <div className="px-5 py-3.5 bg-slate-50 border-b border-slate-200 flex items-center justify-between shrink-0">
               <h4 className="font-bold text-slate-900 text-sm flex items-center gap-2">
                 <Settings className="w-4 h-4 text-indigo-600" />
-                メール設定（定期チェック・通知・送信）
+                メール設定（定期チェック・通知・クリーンアップ・送信）
               </h4>
               <button
                 type="button"
@@ -3189,6 +3604,117 @@ export const PersonalMailView: React.FC<PersonalMailViewProps> = ({
                 </div>
               </div>
 
+              {/* 除外メールのクリーンアップ（この端末の除外一覧整理） */}
+              {(() => {
+                const older30Count = filterExcludedMailsForCleanup(mails, 'older_than_30d').length;
+                const missingCount = filterExcludedMailsForCleanup(mails, 'missing_on_server').length;
+                const targetCount = filterExcludedMailsForCleanup(mails, cleanupMode).length;
+                return (
+                  <div className="rounded-xl border border-rose-200/90 bg-rose-50/40 p-3.5 space-y-3">
+                    <div className="flex items-center justify-between gap-2">
+                      <div className="flex items-center gap-1.5 font-bold text-rose-950">
+                        <Trash2 className="w-4 h-4 text-rose-600 shrink-0" />
+                        <span>除外メールのクリーンアップ（端末整理）</span>
+                      </div>
+                      <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-white border border-rose-200 text-rose-700 whitespace-nowrap">
+                        除外中 {excludedMails.length}件
+                      </span>
+                    </div>
+
+                    <div className="flex flex-wrap gap-1.5 text-[10px] text-slate-600">
+                      <span className="px-2 py-0.5 rounded-md bg-white border border-slate-200">
+                        30日以上前: <strong className="text-slate-800">{older30Count}件</strong>
+                      </span>
+                      <span className="px-2 py-0.5 rounded-md bg-white border border-slate-200">
+                        サーバー削除済: <strong className="text-slate-800">{missingCount}件</strong>
+                      </span>
+                    </div>
+
+                    {/* 手動クリーンアップ */}
+                    <div className="space-y-2">
+                      <label className="block text-[11px] font-bold text-slate-700">
+                        手動クリーンアップの対象
+                      </label>
+                      <div className="flex flex-col sm:flex-row gap-2">
+                        <select
+                          value={cleanupMode}
+                          onChange={(e) => {
+                            setCleanupMode(e.target.value as ExcludedMailCleanupMode);
+                            setIsConfirmingCleanup(false);
+                          }}
+                          className="flex-1 px-2.5 py-2 bg-white border border-slate-200 rounded-xl text-xs text-slate-800 focus:outline-none focus:ring-2 focus:ring-rose-400"
+                        >
+                          <option value="older_than_30d">30日以上前の除外メール</option>
+                          <option value="older_than_7d">7日以上前の除外メール</option>
+                          <option value="missing_on_server">サーバー削除済みの除外メール</option>
+                          <option value="all">すべての除外メール（全件）</option>
+                        </select>
+                        <button
+                          type="button"
+                          disabled={targetCount === 0 || isRunningCleanup}
+                          onClick={() => setIsConfirmingCleanup(true)}
+                          className="px-3 py-2 rounded-xl text-xs font-bold text-white bg-rose-600 hover:bg-rose-700 disabled:opacity-40 transition-colors cursor-pointer whitespace-nowrap inline-flex items-center justify-center gap-1"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                          <span>今すぐ整理 ({targetCount}件)</span>
+                        </button>
+                      </div>
+
+                      {isConfirmingCleanup && targetCount > 0 && (
+                        <div className="rounded-xl bg-white border border-rose-300 p-2.5 space-y-2 shadow-xs">
+                          <p className="text-[11px] font-bold text-rose-800 leading-snug">
+                            この端末の除外一覧から {targetCount}件 を削除しますか？（元に戻せません）
+                          </p>
+                          <div className="flex justify-end gap-2">
+                            <button
+                              type="button"
+                              disabled={isRunningCleanup}
+                              onClick={() => setIsConfirmingCleanup(false)}
+                              className="px-2.5 py-1 rounded-lg text-[11px] font-bold text-slate-600 bg-slate-100 hover:bg-slate-200 cursor-pointer"
+                            >
+                              キャンセル
+                            </button>
+                            <button
+                              type="button"
+                              disabled={isRunningCleanup}
+                              onClick={handleRunExcludedCleanup}
+                              className="px-2.5 py-1 rounded-lg text-[11px] font-bold text-white bg-rose-600 hover:bg-rose-700 disabled:opacity-50 cursor-pointer inline-flex items-center gap-1"
+                            >
+                              {isRunningCleanup && <Loader2 className="w-3 h-3 animate-spin" />}
+                              <span>削除を実行</span>
+                            </button>
+                          </div>
+                        </div>
+                      )}
+                    </div>
+
+                    {/* 自動クリーンアップ設定 */}
+                    <div className="pt-2 border-t border-rose-200/70 space-y-1.5">
+                      <label className="block text-[11px] font-bold text-slate-700">
+                        自動クリーンアップ（この端末に保存）
+                      </label>
+                      <select
+                        value={prefsDraftAutoCleanupDays}
+                        onChange={(e) =>
+                          setPrefsDraftAutoCleanupDays(
+                            Number(e.target.value) as ExcludedMailAutoCleanupDays
+                          )
+                        }
+                        className="w-full px-2.5 py-2 bg-white border border-slate-200 rounded-xl text-xs text-slate-800 focus:outline-none focus:ring-2 focus:ring-rose-400"
+                      >
+                        <option value={0}>OFF（手動クリーンアップのみ・初期値）</option>
+                        <option value={7}>7日以上前の除外メールを自動で整理</option>
+                        <option value={30}>30日以上前の除外メールを自動で整理</option>
+                        <option value={90}>90日以上前の除外メールを自動で整理</option>
+                      </select>
+                      <p className="text-[11px] text-rose-900/75 leading-relaxed">
+                        ※ 端末（ブラウザ）の「除外」一覧からのみ削除します。メールサーバー上の原本や受信箱のメールは一切削除されず、整理済みメールは次回同期でも再表示されません。
+                      </p>
+                    </div>
+                  </div>
+                );
+              })()}
+
               <div className="rounded-xl border border-emerald-200 bg-emerald-50/60 p-3 space-y-1.5">
                 <label className="flex items-center gap-2 cursor-pointer font-bold text-emerald-900">
                   <input
@@ -3281,6 +3807,183 @@ export const PersonalMailView: React.FC<PersonalMailViewProps> = ({
         onDeleteRule={handleDeleteImportantRule}
         onApplyAllRulesToExisting={handleApplyAllImportantRulesToExisting}
       />
+
+      {/* メール一覧クイックメニュー（行の「⋮」ボタン / PC右クリック共通） */}
+      {mailActionMenu && (() => {
+        const targetMail = mailActionMenu.mail;
+        const fromList = normalizeMailAddressList(targetMail.from, targetMail.fromText);
+        const primaryAddr = fromList[0]?.address?.trim() || '';
+        const atIdx = primaryAddr.lastIndexOf('@');
+        const domain = atIdx >= 0 ? primaryAddr.slice(atIdx + 1) : '';
+        const senderDisplay = extractSenderDisplay(targetMail);
+        const sameSenderInboxCount = primaryAddr
+          ? visibleMails.filter((m) =>
+              normalizeMailAddressList(m.from, m.fromText).some(
+                (a) => a.address.toLowerCase() === primaryAddr.toLowerCase()
+              )
+            ).length
+          : 0;
+
+        return (
+          <>
+            <div
+              className="fixed inset-0 z-50"
+              onClick={closeMailActionMenu}
+              onContextMenu={(e) => {
+                e.preventDefault();
+                closeMailActionMenu();
+              }}
+            />
+            <div
+              role="menu"
+              style={{ left: mailActionMenu.x, top: mailActionMenu.y }}
+              className="fixed z-[55] w-[268px] rounded-2xl bg-white border border-slate-200 shadow-2xl py-1.5 text-xs overflow-hidden"
+              onClick={(e) => e.stopPropagation()}
+            >
+              {/* 対象メール情報 */}
+              <div className="px-3 py-2 border-b border-slate-100 bg-slate-50/80">
+                <p className="text-[11px] font-bold text-slate-800 truncate">{senderDisplay}</p>
+                {primaryAddr && primaryAddr !== senderDisplay && (
+                  <p className="text-[10px] text-slate-500 truncate">{primaryAddr}</p>
+                )}
+                <p className="text-[10px] text-slate-400 truncate mt-0.5">
+                  {targetMail.subject || '(件名なし)'}
+                </p>
+              </div>
+
+              {/* 自動除外セクション */}
+              <div className="py-1">
+                <div className="px-3 py-1 text-[10px] font-bold text-slate-400">自動除外ルール</div>
+                {primaryAddr && (
+                  <button
+                    type="button"
+                    role="menuitem"
+                    disabled={quickExcludingUidl === targetMail.uidl}
+                    onClick={() => {
+                      closeMailActionMenu();
+                      handleQuickAutoExcludeSender(targetMail);
+                    }}
+                    className="w-full px-3 py-2 text-left hover:bg-rose-50 text-slate-800 hover:text-rose-700 flex items-start gap-2.5 transition-colors cursor-pointer disabled:opacity-50"
+                  >
+                    <Filter className="w-3.5 h-3.5 text-rose-500 shrink-0 mt-0.5" />
+                    <div className="min-w-0 flex-1">
+                      <div className="font-bold leading-snug">この差出人をすぐ自動除外</div>
+                      <div className="text-[10px] text-slate-500 truncate mt-0.5">
+                        {primaryAddr}
+                        {sameSenderInboxCount > 0 ? `（受信箱 ${sameSenderInboxCount}件も除外）` : ''}
+                      </div>
+                    </div>
+                  </button>
+                )}
+                {domain && (
+                  <button
+                    type="button"
+                    role="menuitem"
+                    onClick={() => {
+                      closeMailActionMenu();
+                      openExcludeRuleFromMail(targetMail, 'fromDomain');
+                    }}
+                    className="w-full px-3 py-1.5 text-left hover:bg-indigo-50 text-slate-700 hover:text-indigo-700 flex items-center gap-2.5 transition-colors cursor-pointer"
+                  >
+                    <Globe className="w-3.5 h-3.5 text-slate-400 shrink-0" />
+                    <span className="truncate font-medium">@{domain} を自動除外…</span>
+                  </button>
+                )}
+                <button
+                  type="button"
+                  role="menuitem"
+                  onClick={() => {
+                    closeMailActionMenu();
+                    openExcludeRuleFromMail(targetMail, primaryAddr ? 'fromAddress' : 'subject');
+                  }}
+                  className="w-full px-3 py-1.5 text-left hover:bg-indigo-50 text-slate-700 hover:text-indigo-700 flex items-center gap-2.5 transition-colors cursor-pointer"
+                >
+                  <SlidersHorizontal className="w-3.5 h-3.5 text-slate-400 shrink-0" />
+                  <span className="font-medium">条件を指定して自動除外…</span>
+                </button>
+              </div>
+
+              {/* 自動重要セクション */}
+              <div className="py-1 border-t border-slate-100">
+                <button
+                  type="button"
+                  role="menuitem"
+                  onClick={() => {
+                    closeMailActionMenu();
+                    openImportantRuleFromMail(targetMail);
+                  }}
+                  className="w-full px-3 py-1.5 text-left hover:bg-amber-50 text-amber-800 flex items-center gap-2.5 transition-colors cursor-pointer"
+                >
+                  <Star className="w-3.5 h-3.5 fill-amber-400 text-amber-500 shrink-0" />
+                  <span className="font-semibold">この差出人を自動重要（★）に登録…</span>
+                </button>
+              </div>
+
+              {/* 単体操作セクション */}
+              <div className="py-1 border-t border-slate-100">
+                <button
+                  type="button"
+                  role="menuitem"
+                  onClick={() => {
+                    closeMailActionMenu();
+                    handleToggleRead(targetMail);
+                  }}
+                  className="w-full px-3 py-1.5 text-left hover:bg-slate-50 text-slate-700 flex items-center gap-2.5 transition-colors cursor-pointer"
+                >
+                  {targetMail.isRead ? (
+                    <>
+                      <EyeOff className="w-3.5 h-3.5 text-slate-400 shrink-0" />
+                      <span>未読に戻す</span>
+                    </>
+                  ) : (
+                    <>
+                      <Eye className="w-3.5 h-3.5 text-slate-400 shrink-0" />
+                      <span>既読にする</span>
+                    </>
+                  )}
+                </button>
+                <button
+                  type="button"
+                  role="menuitem"
+                  onClick={() => {
+                    closeMailActionMenu();
+                    handleToggleStar(targetMail);
+                  }}
+                  className="w-full px-3 py-1.5 text-left hover:bg-slate-50 text-slate-700 flex items-center gap-2.5 transition-colors cursor-pointer"
+                >
+                  <Star
+                    className={`w-3.5 h-3.5 shrink-0 ${
+                      targetMail.isStarred ? 'fill-amber-400 text-amber-500' : 'text-slate-400'
+                    }`}
+                  />
+                  <span>{targetMail.isStarred ? 'スターを解除' : 'スターを付ける'}</span>
+                </button>
+                <button
+                  type="button"
+                  role="menuitem"
+                  onClick={() => {
+                    closeMailActionMenu();
+                    handleToggleExclude(targetMail);
+                  }}
+                  className="w-full px-3 py-1.5 text-left hover:bg-slate-50 text-slate-700 flex items-center gap-2.5 transition-colors cursor-pointer"
+                >
+                  {targetMail.isHiddenLocally ? (
+                    <>
+                      <ArchiveRestore className="w-3.5 h-3.5 text-indigo-500 shrink-0" />
+                      <span>除外を解除して受信箱へ戻す</span>
+                    </>
+                  ) : (
+                    <>
+                      <Archive className="w-3.5 h-3.5 text-slate-400 shrink-0" />
+                      <span>このメールだけ除外へ移動</span>
+                    </>
+                  )}
+                </button>
+              </div>
+            </div>
+          </>
+        );
+      })()}
     </div>
   );
 };

@@ -8,6 +8,8 @@
  */
 
 import {
+  ExcludedMailAutoCleanupDays,
+  ExcludedMailCleanupMode,
   LocalMailDraftRecord,
   LocalPersonalMailMeta,
   LocalPersonalMailRecord,
@@ -17,6 +19,7 @@ import {
   MailAttachmentMeta,
   PersonalMailAutoCheckPreferences,
   PersonalMailBodyPayload,
+  PersonalMailExcludedCleanupPreferences,
   PersonalMailFlagItem,
   PersonalMailHeaderPayload,
   PersonalMailSendPreferences,
@@ -57,6 +60,9 @@ const STORE_SENT = 'sent_messages';
 const STORE_DRAFTS = 'drafts';
 const SEND_PREFS_STORAGE_PREFIX = 'teranago_personal_mail_send_prefs_v1_';
 const AUTO_CHECK_PREFS_STORAGE_PREFIX = 'teranago_personal_mail_autocheck_prefs_v1_';
+const EXCLUDED_CLEANUP_PREFS_STORAGE_PREFIX = 'teranago_personal_mail_excluded_cleanup_prefs_v1_';
+const PURGED_EXCLUDED_UIDLS_STORAGE_PREFIX = 'teranago_personal_mail_purged_excluded_uidls_v1_';
+const MAX_PURGED_UIDLS_PER_ACCOUNT = 5000;
 
 function isIndexedDbSupported(): boolean {
   return typeof window !== 'undefined' && typeof window.indexedDB !== 'undefined';
@@ -354,11 +360,15 @@ export async function mergeSyncedHeaders(
           msgStore.put(rec);
         }
         const metaStore = tx.objectStore(STORE_META);
+        const purgedSet = new Set(loadPurgedExcludedUidls(uid, accId));
         const unloadedServerCount =
           activeServerUidls.length > 0
-            ? activeServerUidls.filter((u) => !existingMap.has(String(u))).length
+            ? activeServerUidls.filter((u) => {
+                const su = String(u);
+                return !existingMap.has(su) && !purgedSet.has(su);
+              }).length
             : typeof serverTotalCount === 'number'
-            ? Math.max(0, serverTotalCount - existingMap.size)
+            ? Math.max(0, serverTotalCount - existingMap.size - purgedSet.size)
             : undefined;
         const meta: LocalPersonalMailMeta = {
           key: buildMailMetaKey(uid, accId),
@@ -589,6 +599,66 @@ export async function bulkExcludeLocalMails(
       });
     } catch (err) {
       console.warn('[PersonalMailDB] bulkExcludeLocalMails failed:', err);
+    }
+  }
+
+  return { updatedRecords, allMails: nextList };
+}
+
+/**
+ * 複数UIDLのメールを一括で「除外解除（isHiddenLocally = false）」へ戻す
+ * ※ 既読状態（isRead）・スター（isStarred）は変更しない
+ */
+export async function bulkRestoreLocalMails(
+  userId: string,
+  accountId: string,
+  targetUidls: string[]
+): Promise<{ updatedRecords: LocalPersonalMailRecord[]; allMails: LocalPersonalMailRecord[] }> {
+  const uid = String(userId);
+  const accId = String(accountId);
+  const existing = await loadLocalMails(uid, accId);
+  if (existing.length === 0 || targetUidls.length === 0) {
+    return { updatedRecords: [], allMails: existing };
+  }
+
+  const targetSet = new Set(targetUidls.map(String));
+  const updatedRecords: LocalPersonalMailRecord[] = [];
+  const nextList = existing.map((rec) => {
+    if (targetSet.has(rec.uidl) && rec.isHiddenLocally) {
+      const next: LocalPersonalMailRecord = {
+        ...rec,
+        isHiddenLocally: false,
+      };
+      updatedRecords.push(next);
+      return next;
+    }
+    return rec;
+  });
+
+  if (updatedRecords.length > 0 && isIndexedDbSupported()) {
+    try {
+      const db = await openMailDb();
+      await new Promise<void>((resolve, reject) => {
+        const tx = db.transaction(STORE_MESSAGES, 'readwrite');
+        const store = tx.objectStore(STORE_MESSAGES);
+        for (const rec of updatedRecords) {
+          store.put(rec);
+        }
+        tx.oncomplete = () => {
+          db.close();
+          resolve();
+        };
+        tx.onerror = () => {
+          db.close();
+          reject(tx.error);
+        };
+        tx.onabort = () => {
+          db.close();
+          resolve();
+        };
+      });
+    } catch (err) {
+      console.warn('[PersonalMailDB] bulkRestoreLocalMails failed:', err);
     }
   }
 
@@ -981,10 +1051,253 @@ export function saveMailAutoCheckPreferences(
   }
 }
 
+/** 除外メールの自動クリーンアップ設定をローカルストレージから取得（初期値: OFF） */
+export function loadExcludedCleanupPreferences(
+  userId: string
+): PersonalMailExcludedCleanupPreferences {
+  const defaults: PersonalMailExcludedCleanupPreferences = {
+    autoCleanupDays: 0,
+  };
+  if (typeof window === 'undefined' || !userId) return defaults;
+  try {
+    const raw = window.localStorage.getItem(
+      `${EXCLUDED_CLEANUP_PREFS_STORAGE_PREFIX}${String(userId)}`
+    );
+    if (!raw) return defaults;
+    const parsed = JSON.parse(raw);
+    const days = parsed?.autoCleanupDays;
+    const normalizedDays: ExcludedMailAutoCleanupDays =
+      days === 7 || days === 30 || days === 90 ? days : 0;
+    return { autoCleanupDays: normalizedDays };
+  } catch {
+    return defaults;
+  }
+}
+
+/** 除外メールの自動クリーンアップ設定をローカルストレージへ保存 */
+export function saveExcludedCleanupPreferences(
+  userId: string,
+  prefs: PersonalMailExcludedCleanupPreferences
+): void {
+  if (typeof window === 'undefined' || !userId) return;
+  const normalizedDays: ExcludedMailAutoCleanupDays =
+    prefs.autoCleanupDays === 7 ||
+    prefs.autoCleanupDays === 30 ||
+    prefs.autoCleanupDays === 90
+      ? prefs.autoCleanupDays
+      : 0;
+  try {
+    window.localStorage.setItem(
+      `${EXCLUDED_CLEANUP_PREFS_STORAGE_PREFIX}${String(userId)}`,
+      JSON.stringify({ autoCleanupDays: normalizedDays })
+    );
+  } catch {
+    // quota / privacy mode ignore
+  }
+}
+
+function getPurgedExcludedUidlsStorageKey(userId: string, accountId: string): string {
+  return `${PURGED_EXCLUDED_UIDLS_STORAGE_PREFIX}${String(userId)}_${String(accountId)}`;
+}
+
+/** クリーンアップ済みの除外メールUIDL一覧を取得（次回同期での再取得防止用） */
+export function loadPurgedExcludedUidls(userId: string, accountId: string): string[] {
+  if (typeof window === 'undefined' || !userId || !accountId) return [];
+  try {
+    const raw = window.localStorage.getItem(getPurgedExcludedUidlsStorageKey(userId, accountId));
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return [];
+    return parsed.map((v) => String(v || '').trim()).filter(Boolean);
+  } catch {
+    return [];
+  }
+}
+
+/** クリーンアップ済みの除外メールUIDLを追記保存 */
+export function addPurgedExcludedUidls(
+  userId: string,
+  accountId: string,
+  uidls: string[]
+): string[] {
+  if (typeof window === 'undefined' || !userId || !accountId) return [];
+  const current = loadPurgedExcludedUidls(userId, accountId);
+  if (uidls.length === 0) return current;
+  const seen = new Set<string>();
+  const merged: string[] = [];
+  for (const raw of [...current, ...uidls]) {
+    const u = String(raw || '').trim();
+    if (!u || seen.has(u)) continue;
+    seen.add(u);
+    merged.push(u);
+  }
+  const trimmed =
+    merged.length > MAX_PURGED_UIDLS_PER_ACCOUNT
+      ? merged.slice(merged.length - MAX_PURGED_UIDLS_PER_ACCOUNT)
+      : merged;
+  try {
+    window.localStorage.setItem(
+      getPurgedExcludedUidlsStorageKey(userId, accountId),
+      JSON.stringify(trimmed)
+    );
+  } catch {
+    // quota / privacy mode ignore
+  }
+  return trimmed;
+}
+
+/** サーバー上からも消えたUIDLをクリーンアップ済み一覧から整理（肥大化防止） */
+export function prunePurgedExcludedUidls(
+  userId: string,
+  accountId: string,
+  activeServerUidls: string[]
+): string[] {
+  if (typeof window === 'undefined' || !userId || !accountId) return [];
+  const current = loadPurgedExcludedUidls(userId, accountId);
+  if (current.length === 0 || !Array.isArray(activeServerUidls) || activeServerUidls.length === 0) {
+    return current;
+  }
+  const activeSet = new Set(activeServerUidls.map((u) => String(u)));
+  const remaining = current.filter((u) => activeSet.has(u));
+  if (remaining.length !== current.length) {
+    try {
+      if (remaining.length === 0) {
+        window.localStorage.removeItem(getPurgedExcludedUidlsStorageKey(userId, accountId));
+      } else {
+        window.localStorage.setItem(
+          getPurgedExcludedUidlsStorageKey(userId, accountId),
+          JSON.stringify(remaining)
+        );
+      }
+    } catch {
+      // ignore
+    }
+  }
+  return remaining;
+}
+
+/** 指定ユーザーのクリーンアップ済みUIDL記録を消去（端末データ消去時に同期リセット） */
+export function clearPurgedExcludedUidlsForUser(userId: string): void {
+  if (typeof window === 'undefined' || !userId) return;
+  const prefix = `${PURGED_EXCLUDED_UIDLS_STORAGE_PREFIX}${String(userId)}_`;
+  try {
+    const keysToRemove: string[] = [];
+    for (let i = 0; i < window.localStorage.length; i += 1) {
+      const k = window.localStorage.key(i);
+      if (k && k.startsWith(prefix)) keysToRemove.push(k);
+    }
+    for (const k of keysToRemove) {
+      window.localStorage.removeItem(k);
+    }
+  } catch {
+    // ignore
+  }
+}
+
+/** 指定条件に合致する「除外済みメール」のみを抽出（受信箱メールは絶対に対象外） */
+export function filterExcludedMailsForCleanup(
+  mails: LocalPersonalMailRecord[],
+  modeOrDays: ExcludedMailCleanupMode | number,
+  nowMs: number = Date.now()
+): LocalPersonalMailRecord[] {
+  const excludedOnly = (mails || []).filter((m) => Boolean(m && m.isHiddenLocally));
+  if (excludedOnly.length === 0) return [];
+
+  if (modeOrDays === 'all') {
+    return excludedOnly;
+  }
+  if (modeOrDays === 'missing_on_server') {
+    return excludedOnly.filter((m) => Boolean(m.missingOnServer));
+  }
+
+  let thresholdDays = 0;
+  if (modeOrDays === 'older_than_7d') thresholdDays = 7;
+  else if (modeOrDays === 'older_than_30d') thresholdDays = 30;
+  else if (typeof modeOrDays === 'number' && modeOrDays > 0) thresholdDays = modeOrDays;
+
+  if (thresholdDays <= 0) return [];
+  const cutoffMs = nowMs - thresholdDays * 24 * 60 * 60 * 1000;
+  return excludedOnly.filter((m) => {
+    const ts =
+      typeof m.timestamp === 'number' && m.timestamp > 0
+        ? m.timestamp
+        : Date.parse(m.date || m.syncedAt || '');
+    return Number.isFinite(ts) && ts > 0 && ts <= cutoffMs;
+  });
+}
+
+/**
+ * 端末（IndexedDB）に保存されている「除外メール」を条件に応じてクリーンアップする
+ * - メールサーバー上からは一切削除しない
+ * - 受信箱メールには一切触れない
+ * - サーバーに残存中のUIDLは purgedExcludedUidls に記録し、次回同期での再表示を防止する
+ */
+export async function cleanupExcludedLocalMails(
+  userId: string,
+  accountId: string,
+  modeOrDays: ExcludedMailCleanupMode | number
+): Promise<{
+  removedCount: number;
+  removedUidls: string[];
+  allMails: LocalPersonalMailRecord[];
+}> {
+  const uid = String(userId);
+  const accId = String(accountId);
+  const existing = await loadLocalMails(uid, accId);
+  const targets = filterExcludedMailsForCleanup(existing, modeOrDays);
+  if (targets.length === 0) {
+    return { removedCount: 0, removedUidls: [], allMails: existing };
+  }
+
+  const removeKeySet = new Set(targets.map((m) => m.key));
+  const removedUidls = targets.map((m) => m.uidl);
+  const stillOnServerUidls = targets.filter((m) => !m.missingOnServer).map((m) => m.uidl);
+
+  if (isIndexedDbSupported()) {
+    try {
+      const db = await openMailDb();
+      await new Promise<void>((resolve, reject) => {
+        const tx = db.transaction(STORE_MESSAGES, 'readwrite');
+        const store = tx.objectStore(STORE_MESSAGES);
+        for (const key of removeKeySet) {
+          store.delete(key);
+        }
+        tx.oncomplete = () => {
+          db.close();
+          resolve();
+        };
+        tx.onerror = () => {
+          db.close();
+          reject(tx.error);
+        };
+        tx.onabort = () => {
+          db.close();
+          resolve();
+        };
+      });
+    } catch (err) {
+      console.warn('[PersonalMailDB] cleanupExcludedLocalMails failed:', err);
+    }
+  }
+
+  if (stillOnServerUidls.length > 0) {
+    addPurgedExcludedUidls(uid, accId, stillOnServerUidls);
+  }
+
+  const remaining = existing.filter((m) => !removeKeySet.has(m.key));
+  return {
+    removedCount: targets.length,
+    removedUidls,
+    allMails: remaining,
+  };
+}
+
 /** 指定ユーザーのローカル保存メール・送信済み・下書き・メタ情報をすべて完全消去 */
 export async function clearLocalMailCacheForUser(userId: string): Promise<void> {
-  if (!isIndexedDbSupported() || !userId) return;
+  if (!userId) return;
   const uid = String(userId);
+  clearPurgedExcludedUidlsForUser(uid);
+  if (!isIndexedDbSupported()) return;
 
   try {
     const db = await openMailDb();
@@ -1029,6 +1342,22 @@ export async function clearLocalMailCacheForUser(userId: string): Promise<void> 
 
 /** 端末内の全個人メールキャッシュ（受信・送信済み・下書き）を完全消去（ログアウト時用） */
 export async function clearAllLocalMailCache(): Promise<void> {
+  if (typeof window !== 'undefined') {
+    try {
+      const keysToRemove: string[] = [];
+      for (let i = 0; i < window.localStorage.length; i += 1) {
+        const k = window.localStorage.key(i);
+        if (k && k.startsWith(PURGED_EXCLUDED_UIDLS_STORAGE_PREFIX)) {
+          keysToRemove.push(k);
+        }
+      }
+      for (const k of keysToRemove) {
+        window.localStorage.removeItem(k);
+      }
+    } catch {
+      // ignore
+    }
+  }
   if (!isIndexedDbSupported()) return;
 
   try {
