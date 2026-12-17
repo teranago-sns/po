@@ -4,10 +4,10 @@
  * その日の何番目のバージョンかを示すデイリー番号 (#1, #2, ...) を更新してください。
  */
 export const APP_VERSION = {
-  version: '2026.12.17.1',
+  version: '2026.12.17.2',
   date: '2026-12-17',
-  releaseNumber: 1,
+  releaseNumber: 2,
   timeZone: 'Asia/Tokyo (JST)',
-  display: 'v2026.12.17 #1 (JST)',
-  description: 'タブレット版Chrome（Android/iPad）でPDFが表示されない不具合を修正（pdfjs-distのレガシー互換ビルド＆Worker切替、絶対URL解決、タッチ端末向けCanvasメモリ制限・低負荷自動再試行、エラーバウンダリ追加）'
+  display: 'v2026.12.17 #2 (JST)',
+  description: '初期パスワード（test）または未変更フラグ付きアカウントでのログイン時に必ずパスワード再設定画面を表示し、新パスワードへのtest設定を禁止・キャンセル時の一時トークン破棄を追加'
 } as const;

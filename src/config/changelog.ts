@@ -18,6 +18,15 @@ export interface ChangelogEntry {
 
 export const APP_CHANGELOG: ChangelogEntry[] = [
   {
+    version: 'v2026.12.17 #2 (JST)',
+    dateTime: '2026-12-17 16:52 (JST)',
+    items: [
+      '初期パスワード（test）でログインした場合、DB上の mustChangePassword フラグの状態にかかわらず必ず「初回パスワード変更」モーダルへ誘導するように修正しました（isPasswordDefault フラグにも連動）。',
+      '初回パスワード変更・招待登録・パスワード再設定の各フォームで、初期パスワード（test）をそのまま新しいパスワードとして設定できないようにバリデーションを追加しました。',
+      '初回パスワード変更モーダルに「キャンセルしてログイン画面へ戻る」ボタン（一時トークン破棄付き）を追加し、変更完了時はセッショントークンを引き継いでスムーズに利用開始できるようにしました。',
+    ],
+  },
+  {
     version: 'v2026.12.17 #1 (JST)',
     dateTime: '2026-12-17 16:40 (JST)',
     items: [

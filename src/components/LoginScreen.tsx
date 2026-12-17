@@ -1,6 +1,6 @@
 import React, { useState, useEffect } from 'react';
 import { User, OfficeMaster, DivisionMaster, PositionMaster } from '../types';
-import { API_BASE_URL, getAuthToken, setAuthToken } from '../config/api';
+import { API_BASE_URL, clearAuthToken, getAuthToken, setAuthToken } from '../config/api';
 import { 
   Lock, 
   User as UserIcon, 
@@ -25,6 +25,9 @@ import {
 import { getAvatarUrl, SILHOUETTE_SVG, sanitizeAvatarUrlForSave } from '../utils/avatar';
 import { isStagingDevEnvironment } from '../config/appEnvironment';
 import { StagingLoginNotice } from './StagingAccessGuard';
+
+const isInitialTestPassword = (pw?: string | null): boolean =>
+  String(pw ?? '').trim().toLowerCase() === 'test';
 
 const DEFAULT_OFFICES: OfficeMaster[] = [
   { id: 'off-1', name: '本社', type: 'headquarter', code: 'HONSHA' },
@@ -162,6 +165,8 @@ export function LoginScreen({
 
   // 初回ログイン・強制パスワード変更モーダル用
   const [forceChangeUser, setForceChangeUser] = useState<User | null>(null);
+  const [forcePendingToken, setForcePendingToken] = useState<string | undefined>(undefined);
+  const [forceCurrentPassword, setForceCurrentPassword] = useState('');
   const [forceNewPassword, setForceNewPassword] = useState('');
   const [forceConfirmPassword, setForceConfirmPassword] = useState('');
   const [forceShowPassword, setForceShowPassword] = useState(false);
@@ -290,8 +295,14 @@ export function LoginScreen({
           });
 
           if (localMatch) {
-            if (localMatch.mustChangePassword) {
+            if (
+              localMatch.mustChangePassword ||
+              localMatch.isPasswordDefault ||
+              isInitialTestPassword(trimmedPw)
+            ) {
               setForceChangeUser(localMatch);
+              setForcePendingToken(undefined);
+              setForceCurrentPassword(trimmedPw);
               setForceNewPassword('');
               setForceConfirmPassword('');
               setForceError(null);
@@ -317,8 +328,19 @@ export function LoginScreen({
       const authenticatedUser: User = data.user;
 
       // パスワード強制変更が必要なユーザーかチェック
-      if (authenticatedUser.mustChangePassword) {
-        setForceChangeUser(authenticatedUser);
+      // mustChangePassword フラグだけでなく、isPasswordDefault や初期PW(test)ログインも確実に強制再設定へ誘導
+      const requiresPasswordChange =
+        Boolean(authenticatedUser.mustChangePassword) ||
+        Boolean(authenticatedUser.isPasswordDefault) ||
+        isInitialTestPassword(trimmedPw);
+
+      if (requiresPasswordChange) {
+        setForceChangeUser({
+          ...authenticatedUser,
+          mustChangePassword: true,
+        });
+        setForcePendingToken(data.token);
+        setForceCurrentPassword(trimmedPw);
         setForceNewPassword('');
         setForceConfirmPassword('');
         setForceError(null);
@@ -332,14 +354,31 @@ export function LoginScreen({
     }
   };
 
+  // 初回ログイン強制パスワード変更モーダルのキャンセル（一時トークンを破棄してログイン画面へ戻す）
+  const handleCancelForcePasswordChange = () => {
+    clearAuthToken();
+    setForceChangeUser(null);
+    setForcePendingToken(undefined);
+    setForceCurrentPassword('');
+    setForceNewPassword('');
+    setForceConfirmPassword('');
+    setForceError(null);
+    setPassword('');
+  };
+
   // 初回ログイン強制パスワード変更の送信
   const handleForcePasswordChange = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!forceChangeUser) return;
     setForceError(null);
 
-    if (!forceNewPassword || forceNewPassword.length < 4) {
+    const trimmedNewPw = forceNewPassword.trim();
+    if (!trimmedNewPw || trimmedNewPw.length < 4) {
       setForceError('新しいパスワードは4文字以上で入力してください。');
+      return;
+    }
+    if (isInitialTestPassword(trimmedNewPw)) {
+      setForceError('初期パスワード（test）と同じパスワードは設定できません。別のパスワードを入力してください。');
       return;
     }
     if (forceNewPassword !== forceConfirmPassword) {
@@ -354,7 +393,8 @@ export function LoginScreen({
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           userId: forceChangeUser.id,
-          newPassword: forceNewPassword
+          newPassword: trimmedNewPw,
+          ...(forceCurrentPassword ? { currentPassword: forceCurrentPassword } : {}),
         })
       });
       const data = await res.json();
@@ -364,12 +404,19 @@ export function LoginScreen({
 
       const updatedUser: User = {
         ...forceChangeUser,
-        password: forceNewPassword,
-        mustChangePassword: false
+        mustChangePassword: false,
+        isPasswordDefault: false,
+        preferences: {
+          ...(forceChangeUser.preferences || {}),
+          mustChangePassword: false,
+        },
       };
 
+      const issuedToken = data.token || forcePendingToken;
       setForceChangeUser(null);
-      onLogin(updatedUser);
+      setForcePendingToken(undefined);
+      setForceCurrentPassword('');
+      onLogin(updatedUser, issuedToken);
     } catch (err: any) {
       setForceError(err.message || 'パスワードの変更処理中にエラーが発生しました。');
     } finally {
@@ -390,8 +437,12 @@ export function LoginScreen({
       setError('ユーザーIDを入力してください。');
       return;
     }
-    if (!inviteForm.password || inviteForm.password.length < 4) {
+    if (!inviteForm.password || inviteForm.password.trim().length < 4) {
       setError('パスワードは4文字以上で入力してください。');
+      return;
+    }
+    if (isInitialTestPassword(inviteForm.password)) {
+      setError('初期パスワード（test）は使用できません。別のパスワードを入力してください。');
       return;
     }
     if (inviteForm.password !== inviteForm.confirmPassword) {
@@ -485,8 +536,12 @@ export function LoginScreen({
     e.preventDefault();
     setError(null);
 
-    if (!resetNewPassword || resetNewPassword.length < 4) {
+    if (!resetNewPassword || resetNewPassword.trim().length < 4) {
       setError('パスワードは4文字以上で入力してください。');
+      return;
+    }
+    if (isInitialTestPassword(resetNewPassword)) {
+      setError('初期パスワード（test）は使用できません。別のパスワードを入力してください。');
       return;
     }
     if (resetNewPassword !== resetConfirmPassword) {
@@ -672,7 +727,7 @@ export function LoginScreen({
                 />
               </div>
 
-              <div className="pt-2">
+              <div className="pt-2 space-y-2">
                 <button
                   type="submit"
                   disabled={forceLoading}
@@ -689,6 +744,14 @@ export function LoginScreen({
                       パスワードを変更して利用を開始する
                     </>
                   )}
+                </button>
+                <button
+                  type="button"
+                  disabled={forceLoading}
+                  onClick={handleCancelForcePasswordChange}
+                  className="w-full py-2 text-slate-400 hover:text-slate-200 hover:bg-slate-700/50 rounded-xl text-xs font-semibold transition-colors cursor-pointer disabled:opacity-50"
+                >
+                  キャンセルしてログイン画面へ戻る
                 </button>
               </div>
             </form>
