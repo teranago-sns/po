@@ -18,6 +18,14 @@ export interface ChangelogEntry {
 
 export const APP_CHANGELOG: ChangelogEntry[] = [
   {
+    version: 'v2026.12.17 #3 (JST)',
+    dateTime: '2026-12-17 17:03 (JST)',
+    items: [
+      'タブレット（Android Chrome / iPadOS 等）の通常ログイン時にブラウザのパスワード保存でユーザーIDが空白になる不具合を修正しました。フォームへ標準属性（method="post"・id・name="username"・name="password"・label htmlFor・autoCapitalize="none" 等）を付与し、ログイン成功時に Credential Management API（PasswordCredential）でIDとパスワードを明示的にブラウザへ通知するようにしました。',
+      'パスワード表示（目のアイコン）をオンにしたままログインした際のフォーム誤認防止、モバイル自動入力時のDOM値フォールバック取得、および初回強制パスワード変更モーダル・招待登録・パスワード再設定画面のID紐づけ（readOnly回避含む）もあわせて強化しました。',
+    ],
+  },
+  {
     version: 'v2026.12.17 #2 (JST)',
     dateTime: '2026-12-17 16:52 (JST)',
     items: [

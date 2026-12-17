@@ -4,10 +4,10 @@
  * その日の何番目のバージョンかを示すデイリー番号 (#1, #2, ...) を更新してください。
  */
 export const APP_VERSION = {
-  version: '2026.12.17.2',
+  version: '2026.12.17.3',
   date: '2026-12-17',
-  releaseNumber: 2,
+  releaseNumber: 3,
   timeZone: 'Asia/Tokyo (JST)',
-  display: 'v2026.12.17 #2 (JST)',
-  description: '初期パスワード（test）または未変更フラグ付きアカウントでのログイン時に必ずパスワード再設定画面を表示し、新パスワードへのtest設定を禁止・キャンセル時の一時トークン破棄を追加'
+  display: 'v2026.12.17 #3 (JST)',
+  description: 'タブレット（Android Chrome / iPadOS）でのログイン・パスワード変更時にアカウント保存のユーザーIDが空白になる不具合を修正（標準フォーム属性付与・Credential Management API連携・初回強制変更モーダルへのID欄追加）'
 } as const;

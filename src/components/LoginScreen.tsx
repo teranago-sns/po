@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import { User, OfficeMaster, DivisionMaster, PositionMaster } from '../types';
 import { API_BASE_URL, clearAuthToken, getAuthToken, setAuthToken } from '../config/api';
 import { 
@@ -28,6 +28,39 @@ import { StagingLoginNotice } from './StagingAccessGuard';
 
 const isInitialTestPassword = (pw?: string | null): boolean =>
   String(pw ?? '').trim().toLowerCase() === 'test';
+
+/**
+ * タブレット（特に Android Chrome / Googleパスワードマネージャー）の SPA 環境で
+ * ユーザーIDが空白のままパスワードだけ保存されるのを防ぐため、
+ * Credential Management API (PasswordCredential) で ID と PW を明示的に通知する。
+ */
+const storeBrowserPasswordCredential = async (
+  username: string,
+  password: string,
+  displayName?: string
+): Promise<void> => {
+  const id = String(username ?? '').trim();
+  const pw = String(password ?? '');
+  if (!id || !pw || isInitialTestPassword(pw)) return;
+  if (typeof window === 'undefined' || typeof navigator === 'undefined') return;
+  try {
+    const navCreds = (navigator as unknown as { credentials?: { store?: (c: unknown) => Promise<unknown> } }).credentials;
+    const PasswordCredentialCtor = (window as unknown as { PasswordCredential?: new (data: { id: string; password: string; name?: string }) => unknown }).PasswordCredential;
+    if (navCreds && typeof navCreds.store === 'function' && typeof PasswordCredentialCtor === 'function') {
+      const credential = new PasswordCredentialCtor({
+        id,
+        password: pw,
+        ...(displayName ? { name: displayName } : {}),
+      });
+      await Promise.race([
+        navCreds.store(credential),
+        new Promise<void>((resolve) => setTimeout(resolve, 300)),
+      ]);
+    }
+  } catch {
+    // 非対応ブラウザ（Safari/iPadOS 等）や iframe 制約下では通常のフォーム保存へフォールバック
+  }
+};
 
 const DEFAULT_OFFICES: OfficeMaster[] = [
   { id: 'off-1', name: '本社', type: 'headquarter', code: 'HONSHA' },
@@ -150,6 +183,8 @@ export function LoginScreen({
   const [loginId, setLoginId] = useState('');
   const [password, setPassword] = useState('');
   const [showPassword, setShowPassword] = useState(false);
+  const loginIdInputRef = useRef<HTMLInputElement>(null);
+  const passwordInputRef = useRef<HTMLInputElement>(null);
   const [error, setError] = useState<string | null>(null);
   const [successMessage, setSuccessMessage] = useState<string | null>(() => {
     try {
@@ -261,12 +296,20 @@ export function LoginScreen({
     e.preventDefault();
     setError(null);
 
-    const trimmedId = (loginId || '').trim();
-    const trimmedPw = (password || '').trim();
+    // モバイル/タブレットの自動入力で DOM 値だけ更新された場合にも確実に読み取る
+    const rawId = loginId || loginIdInputRef.current?.value || '';
+    const rawPw = password || passwordInputRef.current?.value || '';
+    const trimmedId = rawId.trim();
+    const trimmedPw = rawPw.trim();
 
     if (!trimmedId || !trimmedPw) {
       setError('ユーザーIDとパスワードを入力してください。');
       return;
+    }
+
+    // パスワード表示(type="text")のまま送信するとブラウザのパスワードマネージャーが誤認しやすいため送信時に戻す
+    if (showPassword) {
+      setShowPassword(false);
     }
 
     setLoading(true);
@@ -308,6 +351,11 @@ export function LoginScreen({
               setForceError(null);
               return;
             }
+            await storeBrowserPasswordCredential(
+              trimmedId || localMatch.loginId || '',
+              trimmedPw,
+              localMatch.name
+            );
             onLogin(localMatch);
             return;
           }
@@ -346,6 +394,11 @@ export function LoginScreen({
         setForceError(null);
         return;
       }
+      await storeBrowserPasswordCredential(
+        trimmedId || authenticatedUser.loginId || '',
+        trimmedPw,
+        authenticatedUser.name
+      );
       onLogin(authenticatedUser, data.token);
     } catch (err: any) {
       setError(err.message || 'ユーザーIDまたはパスワードが正しくありません。');
@@ -386,6 +439,10 @@ export function LoginScreen({
       return;
     }
 
+    if (forceShowPassword) {
+      setForceShowPassword(false);
+    }
+
     setForceLoading(true);
     try {
       const res = await fetch(`${API_BASE_URL}/passwords/force-change`, {
@@ -413,6 +470,11 @@ export function LoginScreen({
       };
 
       const issuedToken = data.token || forcePendingToken;
+      await storeBrowserPasswordCredential(
+        updatedUser.loginId || loginId.trim() || updatedUser.email || '',
+        trimmedNewPw,
+        updatedUser.name
+      );
       setForceChangeUser(null);
       setForcePendingToken(undefined);
       setForceCurrentPassword('');
@@ -448,6 +510,10 @@ export function LoginScreen({
     if (inviteForm.password !== inviteForm.confirmPassword) {
       setError('パスワードと確認用パスワードが一致しません。');
       return;
+    }
+
+    if (showInvitePassword) {
+      setShowInvitePassword(false);
     }
 
     setLoading(true);
@@ -523,6 +589,11 @@ export function LoginScreen({
         setAuthToken(issuedToken);
       }
 
+      await storeBrowserPasswordCredential(
+        newUser.loginId || inviteForm.loginId.trim(),
+        inviteForm.password,
+        newUser.name
+      );
       onLogin(newUser, issuedToken);
     } catch (err: any) {
       setError(err.message || 'アカウント登録処理中にエラーが発生しました。');
@@ -547,6 +618,10 @@ export function LoginScreen({
     if (resetNewPassword !== resetConfirmPassword) {
       setError('パスワードと確認用パスワードが一致しません。');
       return;
+    }
+
+    if (showResetPassword) {
+      setShowResetPassword(false);
     }
 
     setLoading(true);
@@ -645,6 +720,12 @@ export function LoginScreen({
         onRefetchUsers().catch(err => console.warn('User refetch warning:', err));
       }
 
+      await storeBrowserPasswordCredential(
+        resolvedUser.loginId || resolvedUser.email || '',
+        resetNewPassword,
+        resolvedUser.name
+      );
+
       setSuccessMessage('パスワードを設定しました！ログインが完了しました。');
 
       // ログイン画面へ戻さず、そのまま直接メイン画面へログイン遷移
@@ -688,25 +769,59 @@ export function LoginScreen({
               </div>
             )}
 
-            <form onSubmit={handleForcePasswordChange} className="space-y-4">
+            <form
+              id="terapo-force-password-form"
+              name="force-password-change"
+              method="post"
+              onSubmit={handleForcePasswordChange}
+              className="space-y-4"
+            >
+              {/* ブラウザのパスワードマネージャーが新しいパスワードとユーザーIDを正しく紐づけるためのID欄 */}
               <div>
-                <label className="block text-xs font-bold text-slate-300 mb-1.5">
+                <label htmlFor="force-change-username" className="block text-xs font-bold text-slate-400 mb-1">
+                  対象ユーザーID
+                </label>
+                <input
+                  id="force-change-username"
+                  name="username"
+                  type="text"
+                  value={forceChangeUser.loginId || loginId.trim() || forceChangeUser.email || ''}
+                  onChange={() => {}}
+                  autoComplete="username"
+                  autoCapitalize="none"
+                  autoCorrect="off"
+                  spellCheck={false}
+                  tabIndex={-1}
+                  aria-readonly="true"
+                  className="w-full px-3.5 py-2 bg-slate-950/70 border border-slate-700/70 rounded-xl text-indigo-300 font-mono text-xs font-bold focus:outline-none pointer-events-none"
+                />
+              </div>
+
+              <div>
+                <label htmlFor="force-new-password" className="block text-xs font-bold text-slate-300 mb-1.5">
                   新しいパスワード <span className="text-rose-400">*</span>
                 </label>
                 <div className="relative">
                   <input
+                    id="force-new-password"
+                    name="new-password"
                     type={forceShowPassword ? 'text' : 'password'}
                     value={forceNewPassword}
                     onChange={e => setForceNewPassword(e.target.value)}
                     placeholder="4文字以上の新しいパスワード"
+                    autoComplete="new-password"
+                    autoCapitalize="none"
+                    autoCorrect="off"
+                    spellCheck={false}
                     autoFocus
                     required
-                    className="w-full px-3.5 py-2.5 bg-slate-900 border border-slate-700 rounded-xl text-slate-100 placeholder-slate-500 text-xs focus:ring-2 focus:ring-indigo-500 focus:outline-none"
+                    className="w-full px-3.5 py-2.5 pr-10 bg-slate-900 border border-slate-700 rounded-xl text-slate-100 placeholder-slate-500 text-xs focus:ring-2 focus:ring-indigo-500 focus:outline-none"
                   />
                   <button
                     type="button"
                     onClick={() => setForceShowPassword(!forceShowPassword)}
                     className="absolute inset-y-0 right-0 pr-3 flex items-center text-slate-400 hover:text-slate-200 cursor-pointer"
+                    aria-label={forceShowPassword ? 'パスワードを隠す' : 'パスワードを表示する'}
                   >
                     {forceShowPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
                   </button>
@@ -714,14 +829,20 @@ export function LoginScreen({
               </div>
 
               <div>
-                <label className="block text-xs font-bold text-slate-300 mb-1.5">
+                <label htmlFor="force-confirm-password" className="block text-xs font-bold text-slate-300 mb-1.5">
                   新しいパスワード（確認） <span className="text-rose-400">*</span>
                 </label>
                 <input
+                  id="force-confirm-password"
+                  name="confirm-password"
                   type={forceShowPassword ? 'text' : 'password'}
                   value={forceConfirmPassword}
                   onChange={e => setForceConfirmPassword(e.target.value)}
                   placeholder="もう一度入力してください"
+                  autoComplete="new-password"
+                  autoCapitalize="none"
+                  autoCorrect="off"
+                  spellCheck={false}
                   required
                   className="w-full px-3.5 py-2.5 bg-slate-900 border border-slate-700 rounded-xl text-slate-100 placeholder-slate-500 text-xs focus:ring-2 focus:ring-indigo-500 focus:outline-none"
                 />
@@ -795,9 +916,15 @@ export function LoginScreen({
               </div>
             )}
 
-            <form onSubmit={handleLoginSubmit} className="space-y-5">
+            <form
+              id="terapo-login-form"
+              name="login"
+              method="post"
+              onSubmit={handleLoginSubmit}
+              className="space-y-5"
+            >
               <div>
-                <label className="block text-xs font-bold text-slate-300 uppercase tracking-wider mb-2">
+                <label htmlFor="login-username" className="block text-xs font-bold text-slate-300 uppercase tracking-wider mb-2">
                   ユーザーID
                 </label>
                 <div className="relative">
@@ -805,19 +932,26 @@ export function LoginScreen({
                     <UserIcon className="w-5 h-5" />
                   </div>
                   <input
+                    ref={loginIdInputRef}
+                    id="login-username"
+                    name="username"
                     type="text"
                     value={loginId}
                     onChange={e => setLoginId(e.target.value)}
                     placeholder="ユーザーIDを入力"
                     autoFocus
                     autoComplete="username"
+                    autoCapitalize="none"
+                    autoCorrect="off"
+                    spellCheck={false}
+                    required
                     className="w-full pl-11 pr-4 py-3 bg-slate-900/80 border border-slate-700 rounded-xl text-slate-100 placeholder-slate-500 text-sm focus:outline-hidden focus:ring-2 focus:ring-indigo-500 focus:border-transparent transition-all font-medium"
                   />
                 </div>
               </div>
 
               <div>
-                <label className="block text-xs font-bold text-slate-300 uppercase tracking-wider mb-2">
+                <label htmlFor="login-password" className="block text-xs font-bold text-slate-300 uppercase tracking-wider mb-2">
                   パスワード
                 </label>
                 <div className="relative">
@@ -825,11 +959,18 @@ export function LoginScreen({
                     <Lock className="w-5 h-5" />
                   </div>
                   <input
+                    ref={passwordInputRef}
+                    id="login-password"
+                    name="password"
                     type={showPassword ? 'text' : 'password'}
                     value={password}
                     onChange={e => setPassword(e.target.value)}
                     placeholder="パスワードを入力"
                     autoComplete="current-password"
+                    autoCapitalize="none"
+                    autoCorrect="off"
+                    spellCheck={false}
+                    required
                     className="w-full pl-11 pr-11 py-3 bg-slate-900/80 border border-slate-700 rounded-xl text-slate-100 placeholder-slate-500 text-sm focus:outline-hidden focus:ring-2 focus:ring-indigo-500 focus:border-transparent transition-all font-medium"
                   />
                   <button
@@ -837,6 +978,7 @@ export function LoginScreen({
                     onClick={() => setShowPassword(!showPassword)}
                     className="absolute inset-y-0 right-0 pr-3.5 flex items-center text-slate-400 hover:text-slate-200 transition-colors cursor-pointer"
                     title={showPassword ? 'パスワードを隠す' : 'パスワードを表示する'}
+                    aria-label={showPassword ? 'パスワードを隠す' : 'パスワードを表示する'}
                   >
                     {showPassword ? <EyeOff className="w-5 h-5" /> : <Eye className="w-5 h-5" />}
                   </button>
@@ -845,10 +987,20 @@ export function LoginScreen({
 
               <button
                 type="submit"
-                className="w-full py-3.5 px-4 bg-indigo-600 hover:bg-indigo-500 text-white font-bold rounded-xl shadow-lg shadow-indigo-600/30 hover:shadow-indigo-500/40 transition-all flex items-center justify-center gap-2 text-sm mt-3 active:scale-[0.99] cursor-pointer"
+                disabled={loading}
+                className="w-full py-3.5 px-4 bg-indigo-600 hover:bg-indigo-500 disabled:opacity-50 text-white font-bold rounded-xl shadow-lg shadow-indigo-600/30 hover:shadow-indigo-500/40 transition-all flex items-center justify-center gap-2 text-sm mt-3 active:scale-[0.99] cursor-pointer"
               >
-                <LogIn className="w-4 h-4" />
-                ログイン
+                {loading ? (
+                  <>
+                    <RefreshCw className="w-4 h-4 animate-spin" />
+                    ログイン中...
+                  </>
+                ) : (
+                  <>
+                    <LogIn className="w-4 h-4" />
+                    ログイン
+                  </>
+                )}
               </button>
             </form>
           </div>
@@ -899,7 +1051,13 @@ export function LoginScreen({
                 </button>
               </div>
             ) : (
-              <form onSubmit={handleInviteSubmit} className="space-y-4">
+              <form
+                id="terapo-invite-form"
+                name="invite-register"
+                method="post"
+                onSubmit={handleInviteSubmit}
+                className="space-y-4"
+              >
                 {error && (
                   <div className="p-3 bg-rose-500/10 border border-rose-500/30 rounded-xl flex items-center gap-2.5 text-rose-400 text-xs font-bold">
                     <AlertCircle className="w-4 h-4 shrink-0" />
@@ -926,27 +1084,33 @@ export function LoginScreen({
                 {/* 氏名 & フリガナ */}
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                   <div>
-                    <label className="block text-xs font-bold text-slate-300 mb-1">
+                    <label htmlFor="invite-name" className="block text-xs font-bold text-slate-300 mb-1">
                       氏名 <span className="text-rose-400">*</span>
                     </label>
                     <input
+                      id="invite-name"
+                      name="name"
                       type="text"
                       value={inviteForm.name}
                       onChange={e => setInviteForm({ ...inviteForm, name: e.target.value })}
                       placeholder="例: 寺岡 太郎"
+                      autoComplete="name"
                       required
                       className="w-full px-3 py-2.5 bg-slate-900 border border-slate-700 rounded-xl text-slate-100 placeholder-slate-500 text-xs focus:ring-2 focus:ring-indigo-500 focus:outline-none"
                     />
                   </div>
                   <div>
-                    <label className="block text-xs font-bold text-slate-300 mb-1">
+                    <label htmlFor="invite-kana" className="block text-xs font-bold text-slate-300 mb-1">
                       フリガナ
                     </label>
                     <input
+                      id="invite-kana"
+                      name="kanaName"
                       type="text"
                       value={inviteForm.kanaName}
                       onChange={e => setInviteForm({ ...inviteForm, kanaName: e.target.value })}
                       placeholder="例: テラオカ タロウ"
+                      autoComplete="off"
                       className="w-full px-3 py-2.5 bg-slate-900 border border-slate-700 rounded-xl text-slate-100 placeholder-slate-500 text-xs focus:ring-2 focus:ring-indigo-500 focus:outline-none"
                     />
                   </div>
@@ -954,14 +1118,20 @@ export function LoginScreen({
 
                 {/* ログインID */}
                 <div>
-                  <label className="block text-xs font-bold text-slate-300 mb-1">
+                  <label htmlFor="invite-username" className="block text-xs font-bold text-slate-300 mb-1">
                     ログイン用ユーザーID <span className="text-rose-400">*</span>
                   </label>
                   <input
+                    id="invite-username"
+                    name="username"
                     type="text"
                     value={inviteForm.loginId}
                     onChange={e => setInviteForm({ ...inviteForm, loginId: e.target.value })}
                     placeholder="英数字で入力"
+                    autoComplete="username"
+                    autoCapitalize="none"
+                    autoCorrect="off"
+                    spellCheck={false}
                     required
                     className="w-full px-3 py-2.5 bg-slate-900 border border-slate-700 rounded-xl text-slate-100 placeholder-slate-500 text-xs focus:ring-2 focus:ring-indigo-500 focus:outline-none font-mono"
                   />
@@ -970,36 +1140,49 @@ export function LoginScreen({
                 {/* パスワード & 確認 */}
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                   <div>
-                    <label className="block text-xs font-bold text-slate-300 mb-1">
+                    <label htmlFor="invite-password" className="block text-xs font-bold text-slate-300 mb-1">
                       パスワード <span className="text-rose-400">*</span>
                     </label>
                     <div className="relative">
                       <input
+                        id="invite-password"
+                        name="new-password"
                         type={showInvitePassword ? 'text' : 'password'}
                         value={inviteForm.password}
                         onChange={e => setInviteForm({ ...inviteForm, password: e.target.value })}
                         placeholder="4文字以上"
+                        autoComplete="new-password"
+                        autoCapitalize="none"
+                        autoCorrect="off"
+                        spellCheck={false}
                         required
-                        className="w-full px-3 py-2.5 bg-slate-900 border border-slate-700 rounded-xl text-slate-100 placeholder-slate-500 text-xs focus:ring-2 focus:ring-indigo-500 focus:outline-none"
+                        className="w-full px-3 py-2.5 pr-9 bg-slate-900 border border-slate-700 rounded-xl text-slate-100 placeholder-slate-500 text-xs focus:ring-2 focus:ring-indigo-500 focus:outline-none"
                       />
                       <button
                         type="button"
                         onClick={() => setShowInvitePassword(!showInvitePassword)}
                         className="absolute inset-y-0 right-0 pr-3 flex items-center text-slate-400 hover:text-slate-200 cursor-pointer"
+                        aria-label={showInvitePassword ? 'パスワードを隠す' : 'パスワードを表示する'}
                       >
                         {showInvitePassword ? <EyeOff className="w-3.5 h-3.5" /> : <Eye className="w-3.5 h-3.5" />}
                       </button>
                     </div>
                   </div>
                   <div>
-                    <label className="block text-xs font-bold text-slate-300 mb-1">
+                    <label htmlFor="invite-confirm-password" className="block text-xs font-bold text-slate-300 mb-1">
                       パスワード（確認） <span className="text-rose-400">*</span>
                     </label>
                     <input
+                      id="invite-confirm-password"
+                      name="confirm-password"
                       type={showInvitePassword ? 'text' : 'password'}
                       value={inviteForm.confirmPassword}
                       onChange={e => setInviteForm({ ...inviteForm, confirmPassword: e.target.value })}
                       placeholder="もう一度入力"
+                      autoComplete="new-password"
+                      autoCapitalize="none"
+                      autoCorrect="off"
+                      spellCheck={false}
                       required
                       className="w-full px-3 py-2.5 bg-slate-900 border border-slate-700 rounded-xl text-slate-100 placeholder-slate-500 text-xs focus:ring-2 focus:ring-indigo-500 focus:outline-none"
                     />
@@ -1160,7 +1343,13 @@ export function LoginScreen({
                 </button>
               </div>
             ) : (
-              <form onSubmit={handleResetPasswordSubmit} className="space-y-4">
+              <form
+                id="terapo-reset-password-form"
+                name="reset-password"
+                method="post"
+                onSubmit={handleResetPasswordSubmit}
+                className="space-y-4"
+              >
                 {error && (
                   <div className="p-3 bg-rose-500/10 border border-rose-500/30 rounded-xl flex items-center gap-2.5 text-rose-400 text-xs font-bold">
                     <AlertCircle className="w-4 h-4 shrink-0" />
@@ -1185,41 +1374,52 @@ export function LoginScreen({
                       <span className="font-bold text-white text-sm">{resetUserData.name}</span>
                     </div>
                     <div>
-                      <label className="block text-[11px] font-medium text-slate-400 mb-1">
+                      <label htmlFor="reset-username" className="block text-[11px] font-medium text-slate-400 mb-1">
                         ユーザーID <span className="text-[10px] text-slate-500">(パスワード自動保存キー)</span>
                       </label>
                       <input
+                        id="reset-username"
                         type="text"
                         name="username"
                         value={resetUserData.loginId || resetUserData.email || resetUserData.name || ''}
-                        readOnly
+                        onChange={() => {}}
                         autoComplete="username"
-                        className="w-full px-3 py-1.5 bg-slate-950 border border-slate-800 rounded-lg text-indigo-300 font-mono text-xs font-bold focus:outline-none cursor-default"
+                        autoCapitalize="none"
+                        autoCorrect="off"
+                        spellCheck={false}
+                        tabIndex={-1}
+                        aria-readonly="true"
+                        className="w-full px-3 py-1.5 bg-slate-950 border border-slate-800 rounded-lg text-indigo-300 font-mono text-xs font-bold focus:outline-none pointer-events-none"
                       />
                     </div>
                   </div>
                 )}
 
                 <div>
-                  <label className="block text-xs font-bold text-slate-300 mb-1.5">
+                  <label htmlFor="reset-new-password" className="block text-xs font-bold text-slate-300 mb-1.5">
                     新しいパスワード <span className="text-rose-400">*</span>
                   </label>
                   <div className="relative">
                     <input
+                      id="reset-new-password"
                       type={showResetPassword ? 'text' : 'password'}
                       name="new-password"
                       value={resetNewPassword}
                       onChange={e => setResetNewPassword(e.target.value)}
                       placeholder="4文字以上の新しいパスワード"
                       autoComplete="new-password"
+                      autoCapitalize="none"
+                      autoCorrect="off"
+                      spellCheck={false}
                       autoFocus
                       required
-                      className="w-full px-3.5 py-2.5 bg-slate-900 border border-slate-700 rounded-xl text-slate-100 placeholder-slate-500 text-xs focus:ring-2 focus:ring-indigo-500 focus:outline-none"
+                      className="w-full px-3.5 py-2.5 pr-10 bg-slate-900 border border-slate-700 rounded-xl text-slate-100 placeholder-slate-500 text-xs focus:ring-2 focus:ring-indigo-500 focus:outline-none"
                     />
                     <button
                       type="button"
                       onClick={() => setShowResetPassword(!showResetPassword)}
                       className="absolute inset-y-0 right-0 pr-3 flex items-center text-slate-400 hover:text-slate-200 cursor-pointer"
+                      aria-label={showResetPassword ? 'パスワードを隠す' : 'パスワードを表示する'}
                     >
                       {showResetPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
                     </button>
@@ -1227,16 +1427,20 @@ export function LoginScreen({
                 </div>
 
                 <div>
-                  <label className="block text-xs font-bold text-slate-300 mb-1.5">
+                  <label htmlFor="reset-confirm-password" className="block text-xs font-bold text-slate-300 mb-1.5">
                     新しいパスワード（確認） <span className="text-rose-400">*</span>
                   </label>
                   <input
+                    id="reset-confirm-password"
                     type={showResetPassword ? 'text' : 'password'}
                     name="confirm-password"
                     value={resetConfirmPassword}
                     onChange={e => setResetConfirmPassword(e.target.value)}
                     placeholder="もう一度入力してください"
                     autoComplete="new-password"
+                    autoCapitalize="none"
+                    autoCorrect="off"
+                    spellCheck={false}
                     required
                     className="w-full px-3.5 py-2.5 bg-slate-900 border border-slate-700 rounded-xl text-slate-100 placeholder-slate-500 text-xs focus:ring-2 focus:ring-indigo-500 focus:outline-none"
                   />
