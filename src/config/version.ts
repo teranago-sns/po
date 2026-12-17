@@ -4,10 +4,10 @@
  * その日の何番目のバージョンかを示すデイリー番号 (#1, #2, ...) を更新してください。
  */
 export const APP_VERSION = {
-  version: '2026.12.17.3',
-  date: '2026-12-17',
-  releaseNumber: 3,
+  version: '2026.12.18.1',
+  date: '2026-12-18',
+  releaseNumber: 1,
   timeZone: 'Asia/Tokyo (JST)',
-  display: 'v2026.12.17 #3 (JST)',
-  description: 'タブレット（Android Chrome / iPadOS）でのログイン・パスワード変更時にアカウント保存のユーザーIDが空白になる不具合を修正（標準フォーム属性付与・Credential Management API連携・初回強制変更モーダルへのID欄追加）'
+  display: 'v2026.12.18 #1 (JST)',
+  description: 'PWAインストール時の画面向き設定を縦画面固定（portrait-primary）から縦横自動回転対応（any）へ変更し、タブレットで横画面利用できるよう改善'
 } as const;

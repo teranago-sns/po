@@ -18,6 +18,13 @@ export interface ChangelogEntry {
 
 export const APP_CHANGELOG: ChangelogEntry[] = [
   {
+    version: 'v2026.12.18 #1 (JST)',
+    dateTime: '2026-12-18 08:39 (JST)',
+    items: [
+      'PWA（ホーム画面インストール）の画面向き設定（public/manifest.json の orientation）を縦画面固定（portrait-primary）から縦横自動回転対応（any）へ変更し、タブレットでPWA起動時も横画面で利用できるようにしました（あわせて Service Worker のキャッシュバージョンも更新）。',
+    ],
+  },
+  {
     version: 'v2026.12.17 #3 (JST)',
     dateTime: '2026-12-17 17:03 (JST)',
     items: [

@@ -1,7 +1,7 @@
 // Service Worker for TERAPO
-// Version: 2026.11.25.5
-const CACHE_NAME = 'teranago-sns-v20261125-5';
-const IMAGE_CACHE_NAME = 'teranago-image-cache-v20261125-5';
+// Version: 2026.12.18.1
+const CACHE_NAME = 'teranago-sns-v20261218-1';
+const IMAGE_CACHE_NAME = 'teranago-image-cache-v20261218-1';
 const ASSETS_TO_CACHE = [
   './',
   './index.html',

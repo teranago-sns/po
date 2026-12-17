@@ -54,7 +54,7 @@
   "background_color": "#ffffff",
   "theme_color": "#4f46e5",
   "display": "standalone",
-  "orientation": "portrait-primary",
+  "orientation": "any",
   "scope": "./",
   "description": "TERAPO 社内ナレッジSNS & 業務管理プラットフォーム"
 }
