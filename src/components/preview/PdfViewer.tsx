@@ -1,7 +1,7 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
-import * as pdfjsLib from 'pdfjs-dist';
-import type { PDFDocumentProxy, RenderTask } from 'pdfjs-dist';
-import pdfWorkerUrl from 'pdfjs-dist/build/pdf.worker.min.mjs?url';
+import * as pdfjsLib from 'pdfjs-dist/legacy/build/pdf.mjs';
+import type { PDFDocumentProxy, RenderTask } from 'pdfjs-dist/legacy/build/pdf.mjs';
+import pdfWorkerUrl from 'pdfjs-dist/legacy/build/pdf.worker.min.mjs?url';
 import {
   AlertCircle,
   ChevronLeft,
@@ -38,16 +38,49 @@ export interface PdfViewerProps {
 const MIN_ZOOM = 0.5;
 const MAX_ZOOM = 3.0;
 const ZOOM_STEP = 0.25;
-const MAX_CANVAS_SIDE = 4096;
-const MAX_CANVAS_PIXELS = 12_000_000;
-const RELEASE_FAR_PAGES_THRESHOLD = 16;
+
+function detectTouchOrTabletDevice(): boolean {
+  if (typeof window === 'undefined') return false;
+  try {
+    if (window.matchMedia?.('(pointer: coarse)').matches) return true;
+  } catch {
+    // ignore
+  }
+  const ua = typeof navigator !== 'undefined' ? navigator.userAgent || '' : '';
+  const maxTouch = typeof navigator !== 'undefined' ? navigator.maxTouchPoints || 0 : 0;
+  return /Android|iPad|iPhone|iPod|Silk|Tablet/i.test(ua) || maxTouch > 1;
+}
+
+function getCanvasLimits() {
+  const isTouch = detectTouchOrTabletDevice();
+  return {
+    isTouch,
+    maxCanvasSide: isTouch ? 2880 : 4096,
+    maxCanvasPixels: isTouch ? 5_000_000 : 12_000_000,
+    maxDpr: isTouch ? 1.5 : 2,
+    releaseFarPagesThreshold: isTouch ? 6 : 16,
+  };
+}
 
 let pdfWorkerConfigured = false;
 
+function resolvePdfWorkerUrl(): string {
+  if (!pdfWorkerUrl) return '';
+  if (typeof window !== 'undefined') {
+    try {
+      return new URL(pdfWorkerUrl, window.location.href).href;
+    } catch {
+      return pdfWorkerUrl;
+    }
+  }
+  return pdfWorkerUrl;
+}
+
 function ensurePdfWorkerConfigured(): void {
   if (pdfWorkerConfigured) return;
-  if (typeof window !== 'undefined' && pdfWorkerUrl) {
-    pdfjsLib.GlobalWorkerOptions.workerSrc = pdfWorkerUrl;
+  const resolved = resolvePdfWorkerUrl();
+  if (typeof window !== 'undefined' && resolved) {
+    pdfjsLib.GlobalWorkerOptions.workerSrc = resolved;
   }
   pdfWorkerConfigured = true;
 }
@@ -100,6 +133,8 @@ const PdfPageCanvas: React.FC<PdfPageCanvasProps> = React.memo(
 
     const [isNearViewport, setIsNearViewport] = useState<boolean>(pageNumber <= 2);
     const [pageRendered, setPageRendered] = useState<boolean>(false);
+    const [pageError, setPageError] = useState<string | null>(null);
+    const [pageRetrySeq, setPageRetrySeq] = useState<number>(0);
     const [pageSize, setPageSize] = useState<{ width: number; height: number } | null>(null);
 
     const setRef = useCallback(
@@ -110,7 +145,7 @@ const PdfPageCanvas: React.FC<PdfPageCanvasProps> = React.memo(
       [pageNumber, registerPageElement]
     );
 
-    // 表示領域の前後のみ描画する遅延レンダリング（多数ページPDFでもモバイルで落ちないように制御）
+    // 表示領域の前後のみ描画する遅延レンダリング（多数ページPDFでもタブレット/モバイルで落ちないように制御）
     useEffect(() => {
       const el = wrapperRef.current;
       if (!el) return;
@@ -120,13 +155,14 @@ const PdfPageCanvas: React.FC<PdfPageCanvasProps> = React.memo(
         return;
       }
 
+      const { releaseFarPagesThreshold } = getCanvasLimits();
       const observer = new IntersectionObserver(
         (entries) => {
           const entry = entries[0];
           if (!entry) return;
           if (entry.isIntersecting) {
             setIsNearViewport(true);
-          } else if (totalPages > RELEASE_FAR_PAGES_THRESHOLD) {
+          } else if (totalPages > releaseFarPagesThreshold) {
             setIsNearViewport(false);
           }
         },
@@ -141,9 +177,10 @@ const PdfPageCanvas: React.FC<PdfPageCanvasProps> = React.memo(
       return () => observer.disconnect();
     }, [scrollRoot, totalPages]);
 
-    // Canvas 描画処理
+    // Canvas 描画処理（タブレット等のGPUメモリ上限に備え、失敗時は低負荷1x解像度で自動再試行）
     useEffect(() => {
       let cancelled = false;
+      const { maxCanvasSide, maxCanvasPixels, maxDpr, releaseFarPagesThreshold } = getCanvasLimits();
 
       const cancelActiveRender = () => {
         if (renderTaskRef.current) {
@@ -158,7 +195,7 @@ const PdfPageCanvas: React.FC<PdfPageCanvasProps> = React.memo(
 
       if (!isNearViewport) {
         cancelActiveRender();
-        if (totalPages > RELEASE_FAR_PAGES_THRESHOLD && canvasRef.current) {
+        if (totalPages > releaseFarPagesThreshold && canvasRef.current) {
           canvasRef.current.width = 0;
           canvasRef.current.height = 0;
           setPageRendered(false);
@@ -167,6 +204,66 @@ const PdfPageCanvas: React.FC<PdfPageCanvasProps> = React.memo(
       }
 
       if (containerWidth <= 0) return;
+
+      setPageError(null);
+
+      const renderAtScale = async (
+        page: Awaited<ReturnType<PDFDocumentProxy['getPage']>>,
+        viewport: ReturnType<Awaited<ReturnType<PDFDocumentProxy['getPage']>>['getViewport']>,
+        cssWidth: number,
+        cssHeight: number,
+        lowMemoryMode: boolean
+      ) => {
+        const canvas = canvasRef.current;
+        if (!canvas || cancelled) return;
+
+        let outputScale = lowMemoryMode ? 1 : Math.min(window.devicePixelRatio || 1, maxDpr);
+        const sideLimit = lowMemoryMode ? 1920 : maxCanvasSide;
+        const pixelLimit = lowMemoryMode ? 2_400_000 : maxCanvasPixels;
+
+        const scaledW = viewport.width * outputScale;
+        const scaledH = viewport.height * outputScale;
+        if (scaledW > sideLimit || scaledH > sideLimit) {
+          outputScale *= Math.min(sideLimit / scaledW, sideLimit / scaledH);
+        }
+        const totalPixels = viewport.width * outputScale * viewport.height * outputScale;
+        if (totalPixels > pixelLimit) {
+          outputScale *= Math.sqrt(pixelLimit / totalPixels);
+        }
+        outputScale = Math.max(0.5, outputScale);
+
+        const targetPixelW = Math.max(1, Math.floor(viewport.width * outputScale));
+        const targetPixelH = Math.max(1, Math.floor(viewport.height * outputScale));
+
+        cancelActiveRender();
+
+        canvas.width = targetPixelW;
+        canvas.height = targetPixelH;
+        canvas.style.width = `${cssWidth}px`;
+        canvas.style.height = `${cssHeight}px`;
+
+        const ctx = canvas.getContext('2d', { alpha: false });
+        if (!ctx) {
+          throw new Error('2D描画コンテキストを確保できませんでした。');
+        }
+
+        const transform =
+          outputScale !== 1 ? [outputScale, 0, 0, outputScale, 0, 0] : undefined;
+
+        const task = page.render({
+          canvas,
+          viewport,
+          transform,
+        });
+        renderTaskRef.current = task;
+
+        await task.promise;
+        if (!cancelled) {
+          renderTaskRef.current = null;
+          setPageRendered(true);
+          setPageError(null);
+        }
+      };
 
       const renderPage = async () => {
         try {
@@ -182,52 +279,26 @@ const PdfPageCanvas: React.FC<PdfPageCanvasProps> = React.memo(
           const cssHeight = Math.max(1, Math.floor(viewport.height));
           setPageSize({ width: cssWidth, height: cssHeight });
 
-          const canvas = canvasRef.current;
-          if (!canvas || cancelled) return;
-
-          // 高精細表示しつつ、iOS/Android の Canvas ピクセル上限超過による白紙化を防止
-          let outputScale = Math.min(window.devicePixelRatio || 1, 2);
-          const scaledW = viewport.width * outputScale;
-          const scaledH = viewport.height * outputScale;
-          if (scaledW > MAX_CANVAS_SIDE || scaledH > MAX_CANVAS_SIDE) {
-            outputScale *= Math.min(MAX_CANVAS_SIDE / scaledW, MAX_CANVAS_SIDE / scaledH);
-          }
-          const totalPixels = viewport.width * outputScale * viewport.height * outputScale;
-          if (totalPixels > MAX_CANVAS_PIXELS) {
-            outputScale *= Math.sqrt(MAX_CANVAS_PIXELS / totalPixels);
-          }
-          outputScale = Math.max(0.5, outputScale);
-
-          const targetPixelW = Math.max(1, Math.floor(viewport.width * outputScale));
-          const targetPixelH = Math.max(1, Math.floor(viewport.height * outputScale));
-
-          cancelActiveRender();
-
-          canvas.width = targetPixelW;
-          canvas.height = targetPixelH;
-          canvas.style.width = `${cssWidth}px`;
-          canvas.style.height = `${cssHeight}px`;
-
-          const transform =
-            outputScale !== 1 ? [outputScale, 0, 0, outputScale, 0, 0] : undefined;
-
-          const task = page.render({
-            canvas,
-            viewport,
-            transform,
-          });
-          renderTaskRef.current = task;
-
-          await task.promise;
-          if (!cancelled) {
-            renderTaskRef.current = null;
-            setPageRendered(true);
+          try {
+            await renderAtScale(page, viewport, cssWidth, cssHeight, false);
+          } catch (firstErr: any) {
+            if (firstErr?.name === 'RenderingCancelledException' || cancelled) {
+              return;
+            }
+            console.warn(
+              `[PdfViewer] Page ${pageNumber} render failed at high DPI, retrying in low-memory mode:`,
+              firstErr
+            );
+            await renderAtScale(page, viewport, cssWidth, cssHeight, true);
           }
         } catch (err: any) {
           if (err?.name === 'RenderingCancelledException' || cancelled) {
             return;
           }
           console.warn(`[PdfViewer] Page ${pageNumber} render error:`, err);
+          if (!cancelled) {
+            setPageError(err?.message ? String(err.message) : 'ページの描画に失敗しました。');
+          }
         }
       };
 
@@ -237,7 +308,7 @@ const PdfPageCanvas: React.FC<PdfPageCanvasProps> = React.memo(
         cancelled = true;
         cancelActiveRender();
       };
-    }, [pdfDoc, pageNumber, containerWidth, zoom, rotation, isNearViewport, totalPages]);
+    }, [pdfDoc, pageNumber, containerWidth, zoom, rotation, isNearViewport, totalPages, pageRetrySeq]);
 
     const fallbackWidth = Math.max(200, Math.floor(containerWidth * zoom));
     const fallbackHeight = Math.max(
@@ -258,13 +329,35 @@ const PdfPageCanvas: React.FC<PdfPageCanvasProps> = React.memo(
         }}
       >
         <canvas ref={canvasRef} className="block bg-white" />
-        {!pageRendered && (
-          <div className="absolute inset-0 flex flex-col items-center justify-center bg-white/90 text-slate-400 gap-1.5 pointer-events-none">
-            <Loader2 className="w-5 h-5 animate-spin text-rose-500" />
-            <span className="text-[11px] font-semibold tabular-nums">
-              {pageNumber} / {totalPages} ページを描画中...
+        {pageError ? (
+          <div className="absolute inset-0 flex flex-col items-center justify-center bg-white/95 text-slate-600 p-4 text-center gap-2">
+            <AlertCircle className="w-5 h-5 text-rose-500" />
+            <span className="text-xs font-bold text-slate-700">
+              {pageNumber} ページ目の描画に失敗しました
             </span>
+            <span className="text-[11px] text-slate-500 max-w-xs break-all">{pageError}</span>
+            <button
+              type="button"
+              onClick={() => {
+                setPageRendered(false);
+                setPageError(null);
+                setPageRetrySeq((n) => n + 1);
+              }}
+              className="mt-1 px-3 py-1.5 bg-slate-800 hover:bg-slate-700 text-white rounded-lg text-[11px] font-bold flex items-center gap-1 cursor-pointer"
+            >
+              <RefreshCw className="w-3 h-3" />
+              <span>このページを再描画</span>
+            </button>
           </div>
+        ) : (
+          !pageRendered && (
+            <div className="absolute inset-0 flex flex-col items-center justify-center bg-white/90 text-slate-400 gap-1.5 pointer-events-none">
+              <Loader2 className="w-5 h-5 animate-spin text-rose-500" />
+              <span className="text-[11px] font-semibold tabular-nums">
+                {pageNumber} / {totalPages} ページを描画中...
+              </span>
+            </div>
+          )
         )}
       </div>
     );
@@ -293,7 +386,11 @@ export function PdfViewer({
 
   const [zoom, setZoom] = useState<number>(1);
   const [rotation, setRotation] = useState<number>(0);
-  const [containerWidth, setContainerWidth] = useState<number>(0);
+  const [containerWidth, setContainerWidth] = useState<number>(() => {
+    if (typeof window === 'undefined') return 680;
+    const pad = window.innerWidth < 640 ? 24 : 56;
+    return Math.max(240, Math.min(920, Math.floor(window.innerWidth - pad)));
+  });
   const [scrollRootEl, setScrollRootEl] = useState<HTMLDivElement | null>(null);
 
   const scrollContainerRef = useRef<HTMLDivElement | null>(null);
@@ -683,14 +780,15 @@ export function PdfViewer({
               </button>
             )}
             {canOpenExternal && (
-              <button
-                type="button"
-                onClick={() => window.open(url, '_blank', 'noopener,noreferrer')}
+              <a
+                href={url}
+                target="_blank"
+                rel="noopener noreferrer"
                 className="px-4 py-2 bg-slate-700 hover:bg-slate-800 text-white rounded-xl text-xs font-bold flex items-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap"
               >
                 <ExternalLink className="w-3.5 h-3.5" />
                 <span>別タブで開く</span>
-              </button>
+              </a>
             )}
           </div>
         </div>

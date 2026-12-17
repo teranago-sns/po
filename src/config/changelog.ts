@@ -18,6 +18,14 @@ export interface ChangelogEntry {
 
 export const APP_CHANGELOG: ChangelogEntry[] = [
   {
+    version: 'v2026.12.17 #1 (JST)',
+    dateTime: '2026-12-17 16:40 (JST)',
+    items: [
+      'タブレットのChrome（Androidタブレット／iPad版Chrome等）でPDFプレビューが表示されない不具合を修正しました。PDF描画エンジンおよびWorkerをレガシーブラウザ互換ビルド（pdfjs-dist legacy）へ切り替え、Chrome 145未満やiPadOS環境でも未対応APIエラーなく確実に表示されるようにしました。',
+      'Worker URLの絶対パス解決、タッチ端末向けのCanvasメモリ上限保護（多数ページ時の自動メモリ解放＋高解像度失敗時の1x低負荷自動再描画）、および全PDFプレビュー箇所へのエラーバウンダリを追加し、白紙化や無限読み込みを防ぎました。',
+    ],
+  },
+  {
     version: 'v2026.12.16 #3 (JST)',
     dateTime: '2026-12-16 17:38 (JST)',
     items: [

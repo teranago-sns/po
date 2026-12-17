@@ -4,10 +4,10 @@
  * その日の何番目のバージョンかを示すデイリー番号 (#1, #2, ...) を更新してください。
  */
 export const APP_VERSION = {
-  version: '2026.12.16.3',
-  date: '2026-12-16',
-  releaseNumber: 3,
+  version: '2026.12.17.1',
+  date: '2026-12-17',
+  releaseNumber: 1,
   timeZone: 'Asia/Tokyo (JST)',
-  display: 'v2026.12.16 #3 (JST)',
-  description: '品名マスターに「分類（補充・発注）」「カテゴリ（部品・EG・センサー）」「メーカー」の3軸マスター管理とCSV/Excel一括登録（重複スキップ/上書き選択・未登録エラー停止）、およびワークフロー補充・発注申請向け品名ピッカーを追加'
+  display: 'v2026.12.17 #1 (JST)',
+  description: 'タブレット版Chrome（Android/iPad）でPDFが表示されない不具合を修正（pdfjs-distのレガシー互換ビルド＆Worker切替、絶対URL解決、タッチ端末向けCanvasメモリ制限・低負荷自動再試行、エラーバウンダリ追加）'
 } as const;

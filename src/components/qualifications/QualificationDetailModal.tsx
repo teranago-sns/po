@@ -33,6 +33,7 @@ import { getUserDivisionName, getUserOfficeName } from '../../utils/masterResolv
 import { getAvatarUrl, handleAvatarError } from '../../utils/avatar';
 import { ConfirmModal, ConfirmModalState } from '../ConfirmModal';
 import { PreviewLoadingState } from '../preview/PreviewLoadingState';
+import { PreviewErrorBoundary } from '../preview/PreviewErrorBoundary';
 
 const PdfViewer = lazy(() => import('../preview/PdfViewer').then((m) => ({ default: m.PdfViewer })));
 
@@ -656,23 +657,29 @@ export const QualificationDetailModal: React.FC<QualificationDetailModalProps> =
                       className="max-h-[460px] w-auto object-contain rounded-lg shadow-sm bg-white"
                     />
                   ) : (
-                    <Suspense
-                      fallback={
-                        <PreviewLoadingState
-                          title="PDFビューアーを起動中..."
-                          subtitle="必要なモジュールを読み込んでいます"
-                          accentClass="text-rose-600"
-                          barClass="bg-rose-600"
-                        />
-                      }
+                    <PreviewErrorBoundary
+                      resetKey={previewState.file.id}
+                      fileName={previewState.file.fileName}
+                      onDownload={() => handleDownloadFile(previewState.file)}
                     >
-                      <PdfViewer
-                        blob={previewState.blob}
-                        fileName={previewState.file.fileName}
-                        onDownload={() => handleDownloadFile(previewState.file)}
-                        className="w-full h-full"
-                      />
-                    </Suspense>
+                      <Suspense
+                        fallback={
+                          <PreviewLoadingState
+                            title="PDFビューアーを起動中..."
+                            subtitle="必要なモジュールを読み込んでいます"
+                            accentClass="text-rose-600"
+                            barClass="bg-rose-600"
+                          />
+                        }
+                      >
+                        <PdfViewer
+                          blob={previewState.blob}
+                          fileName={previewState.file.fileName}
+                          onDownload={() => handleDownloadFile(previewState.file)}
+                          className="w-full h-full"
+                        />
+                      </Suspense>
+                    </PreviewErrorBoundary>
                   )}
                 </div>
               </div>

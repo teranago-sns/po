@@ -1,5 +1,5 @@
-import * as pdfjsLib from 'pdfjs-dist';
-import pdfWorkerUrl from 'pdfjs-dist/build/pdf.worker.min.mjs?url';
+import * as pdfjsLib from 'pdfjs-dist/legacy/build/pdf.mjs';
+import pdfWorkerUrl from 'pdfjs-dist/legacy/build/pdf.worker.min.mjs?url';
 import { CrmInspectionData, CrmImportedDoor } from '../types/inspectionReport';
 
 let workerInitialized = false;
@@ -7,7 +7,14 @@ let workerInitialized = false;
 function ensurePdfWorker(): void {
   if (workerInitialized) return;
   if (typeof window !== 'undefined' && pdfWorkerUrl) {
-    pdfjsLib.GlobalWorkerOptions.workerSrc = pdfWorkerUrl;
+    try {
+      pdfjsLib.GlobalWorkerOptions.workerSrc = new URL(
+        pdfWorkerUrl,
+        window.location.href
+      ).href;
+    } catch {
+      pdfjsLib.GlobalWorkerOptions.workerSrc = pdfWorkerUrl;
+    }
   }
   workerInitialized = true;
 }

@@ -14,6 +14,7 @@ import { AttachmentFile } from '../types';
 import { resolveFileUrl } from '../utils/fileUpload';
 import { downloadFileUsingCacheIfAvailable } from '../utils/filePreviewCache';
 import { schedulePreviewPrefetch } from '../utils/previewPrefetch';
+import { PreviewErrorBoundary } from './preview/PreviewErrorBoundary';
 
 // 各種ビューアーを遅延読み込み（コード分割）してトップページの初期表示バンドルサイズを劇的に削減
 const PdfViewer = lazy(() => import('./preview/PdfViewer').then(m => ({ default: m.PdfViewer })));
@@ -120,15 +121,16 @@ export function FilePreviewModal({ isOpen, onClose, file }: FilePreviewModalProp
 
           <div className="flex items-center gap-2 shrink-0">
             {resolvedUrl && (
-              <button
-                type="button"
-                onClick={() => window.open(resolvedUrl, '_blank', 'noopener,noreferrer')}
+              <a
+                href={resolvedUrl}
+                target="_blank"
+                rel="noopener noreferrer"
                 className="flex items-center gap-1.5 px-3 py-1.5 bg-slate-100 hover:bg-slate-200 text-slate-700 font-bold text-xs rounded-xl border border-slate-200 transition-colors cursor-pointer"
                 title="ブラウザの別タブで開く"
               >
                 <ExternalLink className="w-3.5 h-3.5 text-slate-600" />
                 <span className="hidden sm:inline">別タブで開く</span>
-              </button>
+              </a>
             )}
             {resolvedUrl && (
               <button
@@ -154,6 +156,12 @@ export function FilePreviewModal({ isOpen, onClose, file }: FilePreviewModalProp
 
         {/* Preview Content Body */}
         <div className="flex-1 overflow-hidden flex flex-col bg-slate-100 relative">
+          <PreviewErrorBoundary
+            resetKey={resolvedUrl || fileName}
+            fileName={fileName}
+            url={resolvedUrl}
+            onDownload={handleDownload}
+          >
           <Suspense
             fallback={
               <div className="flex flex-col items-center justify-center p-12 text-slate-500 h-full min-h-[350px]">
@@ -229,6 +237,7 @@ export function FilePreviewModal({ isOpen, onClose, file }: FilePreviewModalProp
               </div>
             )}
           </Suspense>
+          </PreviewErrorBoundary>
         </div>
       </div>
     </div>

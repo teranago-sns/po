@@ -33,6 +33,7 @@ import {
   setCachedPreviewBlob,
 } from '../utils/filePreviewCache';
 import { PreviewLoadingState } from './preview/PreviewLoadingState';
+import { PreviewErrorBoundary } from './preview/PreviewErrorBoundary';
 
 const PdfViewer = lazy(() => import('./preview/PdfViewer').then((m) => ({ default: m.PdfViewer })));
 
@@ -1141,24 +1142,31 @@ export default function FileManager({
               }`}
             >
               {previewFile.extension === 'pdf' ? (
-                <Suspense
-                  fallback={
-                    <PreviewLoadingState
-                      title="PDFビューアーを起動中..."
-                      subtitle="必要なモジュールを読み込んでいます"
-                      accentClass="text-rose-600"
-                      barClass="bg-rose-600"
-                    />
-                  }
+                <PreviewErrorBoundary
+                  resetKey={previewFile.path}
+                  fileName={previewFile.name}
+                  url={getFileUrl(previewFile)}
+                  onDownload={() => handleDownload(previewFile)}
                 >
-                  <PdfViewer
-                    url={getFileUrl(previewFile)}
-                    fileName={previewFile.name}
-                    cacheKey={getPreviewCacheKey(previewFile)}
-                    onDownload={() => handleDownload(previewFile)}
-                    className="w-full h-full"
-                  />
-                </Suspense>
+                  <Suspense
+                    fallback={
+                      <PreviewLoadingState
+                        title="PDFビューアーを起動中..."
+                        subtitle="必要なモジュールを読み込んでいます"
+                        accentClass="text-rose-600"
+                        barClass="bg-rose-600"
+                      />
+                    }
+                  >
+                    <PdfViewer
+                      url={getFileUrl(previewFile)}
+                      fileName={previewFile.name}
+                      cacheKey={getPreviewCacheKey(previewFile)}
+                      onDownload={() => handleDownload(previewFile)}
+                      className="w-full h-full"
+                    />
+                  </Suspense>
+                </PreviewErrorBoundary>
               ) : previewLoading ? (
                 <PreviewLoadingState
                   title={
