@@ -461,7 +461,7 @@ export function StampAdmin() {
                 {/* 削除ボタン（右上） */}
                 <button
                   onClick={() => setDeleteTarget({ type: 'stamp', categoryId: activeCategory.id, stampId: stamp.id, name: stamp.text })}
-                  className="absolute top-2 right-2 p-1 text-slate-400 hover:text-rose-600 hover:bg-rose-50 rounded-md transition-all opacity-0 group-hover:opacity-100 cursor-pointer"
+                  className="absolute top-2 right-2 p-1 text-slate-400 hover:text-rose-600 hover:bg-rose-50 rounded-md transition-all opacity-0 group-hover:opacity-100 touch-action-reveal cursor-pointer"
                   title="スタンプを削除"
                 >
                   <Trash2 className="w-3.5 h-3.5" />

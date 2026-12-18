@@ -302,7 +302,7 @@ export function Board({
   const divisionNames = Array.from(new Set(divisions.map(d => d.name)));
 
   return (
-    <div className="flex-1 bg-white rounded-xl sm:rounded-2xl border border-slate-200 shadow-sm overflow-hidden flex flex-col h-[calc(100vh-7rem)] sm:h-[calc(100vh-8rem)]">
+    <div className="flex-1 bg-white rounded-xl sm:rounded-2xl border border-slate-200 shadow-sm overflow-hidden flex flex-col h-[calc(100dvh-7rem)] sm:h-[calc(100dvh-8rem)]">
       {/* Top Filter & Header Area */}
       <div className="p-3 sm:p-5 border-b border-slate-200 bg-slate-50/90 shrink-0 space-y-2.5 sm:space-y-3.5">
         {/* Row 1: Search & New Topic Button */}

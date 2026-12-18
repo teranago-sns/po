@@ -3355,7 +3355,7 @@ export function Calendar({
   }, [hoursList, year, month, currentDate, handleDrop]);
 
   return (
-    <div className={`flex-1 bg-white rounded-xl border border-slate-200 shadow-sm ring-1 ring-slate-900/5 overflow-hidden flex flex-col min-h-[550px] h-[calc(100vh-6.5rem)] sm:h-[calc(100vh-7.5rem)] lg:h-[calc(100vh-8rem)] ${draggedEventId ? 'calendar-dragging select-none' : ''}`}>
+    <div className={`flex-1 bg-white rounded-xl border border-slate-200 shadow-sm ring-1 ring-slate-900/5 overflow-hidden flex flex-col min-h-[550px] h-[calc(100dvh-6.5rem)] sm:h-[calc(100dvh-7.5rem)] lg:h-[calc(100dvh-8rem)] ${draggedEventId ? 'calendar-dragging select-none' : ''}`}>
       <style>{`
         ${draggedEventId ? `
           .calendar-dragging * {
@@ -4480,7 +4480,7 @@ export function Calendar({
                                 <button
                                   type="button"
                                   onClick={(e) => { e.stopPropagation(); openAddModalWithDate(cellDateStr!, undefined, cellDateStr!, false); }}
-                                  className="opacity-0 group-hover:opacity-100 p-0.5 text-indigo-600 hover:bg-indigo-100 rounded transition-all shrink-0"
+                                  className="opacity-0 group-hover:opacity-100 touch-action-reveal p-0.5 text-indigo-600 hover:bg-indigo-100 rounded transition-all shrink-0"
                                   title="この日に予定を追加"
                                 >
                                   <Plus className="w-3 h-3 sm:w-3.5 sm:h-3.5" />

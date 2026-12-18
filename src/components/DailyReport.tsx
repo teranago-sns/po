@@ -696,7 +696,7 @@ export function DailyReportView({
   }
 
   return (
-    <div className="flex-1 bg-white rounded-xl border border-slate-200 shadow-sm overflow-hidden flex flex-col h-[calc(100vh-8rem)]">
+    <div className="flex-1 bg-white rounded-xl border border-slate-200 shadow-sm overflow-hidden flex flex-col h-[calc(100dvh-8rem)]">
       {/* Header Bar */}
       <div className="p-4 sm:p-5 border-b border-slate-200 bg-slate-50 shrink-0">
         {/* レポート種類切り替えタブ (週報 ↔ 保守日報 ↔ 運転記録簿) */}

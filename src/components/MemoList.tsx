@@ -574,7 +574,7 @@ export function MemoList({
     });
 
   return (
-    <div className="flex-1 bg-white rounded-2xl border border-slate-200 shadow-xs overflow-hidden flex flex-col h-[calc(100vh-8rem)]">
+    <div className="flex-1 bg-white rounded-2xl border border-slate-200 shadow-xs overflow-hidden flex flex-col h-[calc(100dvh-8rem)]">
       {/* 伝言メモ ヘッダー */}
       <div className="p-4 sm:p-5 border-b border-slate-200 bg-slate-50/80 shrink-0 space-y-3">
         {/* 上段: スコープタブ (自分宛て / 作成した伝言 / 全体共有) & 新規作成ボタン */}

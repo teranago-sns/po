@@ -1160,7 +1160,7 @@ export const ProjectManagement: React.FC<ProjectManagementProps> = ({
                       handleMoveCardToColumn(card, nextCol.id);
                     }}
                     title={`「${nextCol.title}」へ移動`}
-                    className="opacity-0 group-hover:opacity-100 inline-flex items-center gap-0.5 px-1.5 py-0.5 text-[10px] font-medium text-slate-500 hover:text-indigo-700 hover:bg-indigo-50 rounded transition-opacity cursor-pointer whitespace-nowrap max-w-[115px]"
+                    className="opacity-0 group-hover:opacity-100 touch-action-reveal inline-flex items-center gap-0.5 px-1.5 py-0.5 text-[10px] font-medium text-slate-500 hover:text-indigo-700 hover:bg-indigo-50 rounded transition-opacity cursor-pointer whitespace-nowrap max-w-[115px]"
                   >
                     <span className="truncate">{nextCol.title}</span>
                     <ArrowRight className="w-2.5 h-2.5 shrink-0" />

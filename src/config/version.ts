@@ -4,10 +4,10 @@
  * その日の何番目のバージョンかを示すデイリー番号 (#1, #2, ...) を更新してください。
  */
 export const APP_VERSION = {
-  version: '2026.12.18.1',
+  version: '2026.12.18.2',
   date: '2026-12-18',
-  releaseNumber: 1,
+  releaseNumber: 2,
   timeZone: 'Asia/Tokyo (JST)',
-  display: 'v2026.12.18 #1 (JST)',
-  description: 'PWAインストール時の画面向き設定を縦画面固定（portrait-primary）から縦横自動回転対応（any）へ変更し、タブレットで横画面利用できるよう改善'
+  display: 'v2026.12.18 #2 (JST)',
+  description: 'タブレット利用時の操作性を一括改善（ホバー限定ボタンのタッチ端末常時表示、主要画面の動的ビューポート100dvh化、電子サインの画面回転追従・スタイラス対応、誤プルリフレッシュ防止・iPadセーフエリア/入力ズーム対策）'
 } as const;

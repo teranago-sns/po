@@ -2345,7 +2345,7 @@ export const PersonalMailView: React.FC<PersonalMailViewProps> = ({
       )}
 
       {/* メイン2ペイン */}
-      <div className="bg-white rounded-2xl border border-slate-200 shadow-xs overflow-hidden flex flex-col lg:flex-row min-h-[560px] lg:h-[calc(100vh-230px)]">
+      <div className="bg-white rounded-2xl border border-slate-200 shadow-xs overflow-hidden flex flex-col lg:flex-row min-h-[560px] lg:h-[calc(100dvh-230px)]">
         {/* 左ペイン: メール一覧 */}
         <div
           className={`${

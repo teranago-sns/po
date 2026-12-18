@@ -1149,7 +1149,7 @@ export default function DocumentManager({
                     </div>
                   </div>
 
-                  <div className="flex items-center gap-1 opacity-0 group-hover:opacity-100 transition-opacity">
+                  <div className="flex items-center gap-1 opacity-0 group-hover:opacity-100 touch-action-reveal transition-opacity">
                     {(isAdmin || sub.createdById === currentUser?.id) && (
                       <button
                         onClick={(e) => handleOpenEditFolderModal(sub, e)}
@@ -2581,7 +2581,7 @@ function FolderTreeItem({
           )}
         </div>
 
-        <div className="flex items-center gap-1 opacity-0 group-hover:opacity-100 transition-opacity">
+        <div className="flex items-center gap-1 opacity-0 group-hover:opacity-100 touch-action-reveal transition-opacity">
           {(isAdmin || folder.createdById === currentUser?.id) && (
             <button
               type="button"

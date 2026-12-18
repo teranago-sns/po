@@ -2467,7 +2467,7 @@ export function Chat({
     });
 
   return (
-    <div className="flex-1 bg-white rounded-none sm:rounded-xl border-0 sm:border border-slate-200 shadow-none sm:shadow-sm overflow-hidden flex h-full sm:h-[calc(100vh-8.5rem)] relative w-full">
+    <div className="flex-1 bg-white rounded-none sm:rounded-xl border-0 sm:border border-slate-200 shadow-none sm:shadow-sm overflow-hidden flex h-full sm:h-[calc(100dvh-8.5rem)] relative w-full">
       {/* 隠しファイルインプット */}
       <input
         type="file"
@@ -2628,7 +2628,7 @@ export function Chat({
                         e.stopPropagation();
                         handleDeleteRoomClick(room.id);
                       }}
-                      className="absolute right-3 top-1/2 -translate-y-1/2 p-1.5 text-slate-400 hover:text-rose-600 hover:bg-rose-50 rounded-md opacity-80 sm:opacity-0 sm:group-hover:opacity-100 transition-opacity"
+                      className="absolute right-3 top-1/2 -translate-y-1/2 p-1.5 text-slate-400 hover:text-rose-600 hover:bg-rose-50 rounded-md opacity-80 sm:opacity-0 sm:group-hover:opacity-100 touch-action-reveal transition-opacity"
                       title="チャットルームを削除"
                     >
                       <Trash2 className="w-4 h-4" />

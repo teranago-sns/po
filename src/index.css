@@ -529,6 +529,45 @@ img.avatar-img,
 }
 
 /* ==========================================================================
+   Tablet / Touch & PWA Ergonomics
+   ========================================================================== */
+html,
+body {
+  overscroll-behavior-y: contain;
+}
+
+.safe-top {
+  padding-top: env(safe-area-inset-top, 0px);
+}
+
+.safe-bottom {
+  padding-bottom: env(safe-area-inset-bottom, 0px);
+}
+
+/* マウスホバーがないタブレット・スマホでは操作ボタンを常時表示 */
+@media (hover: none), (pointer: coarse) {
+  .touch-action-reveal {
+    opacity: 1 !important;
+    pointer-events: auto !important;
+  }
+}
+
+/* iPadOS / iOS WebKit で16px未満の入力欄タップ時に画面が自動ズームされるのを防止 */
+@supports (-webkit-touch-callout: none) {
+  input[type="text"],
+  input[type="password"],
+  input[type="email"],
+  input[type="search"],
+  input[type="tel"],
+  input[type="url"],
+  input[type="number"],
+  textarea,
+  select {
+    font-size: max(16px, 1em);
+  }
+}
+
+/* ==========================================================================
    Global Print Optimization (A4 帳票・写真報告書・点検報告書 印刷専用設定)
    ========================================================================== */
 @media print {

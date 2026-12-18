@@ -444,7 +444,7 @@ export const Workflow = React.memo(function Workflow({ applications, onAddApplic
   };
 
   return (
-    <div className="flex-1 bg-white rounded-xl border border-slate-200 shadow-sm ring-1 ring-slate-900/5 overflow-hidden flex flex-col min-h-[600px] lg:h-[calc(100vh-8rem)]">
+    <div className="flex-1 bg-white rounded-xl border border-slate-200 shadow-sm ring-1 ring-slate-900/5 overflow-hidden flex flex-col min-h-[600px] lg:h-[calc(100dvh-8rem)]">
       {/* Header */}
       <div className="p-5 border-b border-slate-200 flex flex-col sm:flex-row gap-4 items-start sm:items-center justify-between bg-slate-50 shrink-0">
         <div className="flex flex-wrap gap-1.5 p-1 bg-slate-200/50 rounded-xl">

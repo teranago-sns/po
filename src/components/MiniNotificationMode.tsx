@@ -766,7 +766,7 @@ export function MiniNotificationMode({
     <div
       ref={floatingContainerRef}
       style={floatingPos ? { left: `${floatingPos.left}px`, top: `${floatingPos.top}px` } : undefined}
-      className={`fixed z-50 ${floatingPos ? '' : 'bottom-4 right-4'} ${activeSizeOption.miniFloatingClass} max-w-[calc(100vw-1rem)] max-h-[calc(100vh-1rem)] rounded-2xl shadow-2xl border border-slate-300/80 overflow-hidden animate-in fade-in duration-150 ring-1 ring-slate-900/10`}
+      className={`fixed z-50 ${floatingPos ? '' : 'bottom-4 right-4'} ${activeSizeOption.miniFloatingClass} max-w-[calc(100vw-1rem)] max-h-[calc(100dvh-1rem)] rounded-2xl shadow-2xl border border-slate-300/80 overflow-hidden animate-in fade-in duration-150 ring-1 ring-slate-900/10`}
     >
       {renderContent(false)}
     </div>

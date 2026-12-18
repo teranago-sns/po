@@ -135,7 +135,7 @@ export function RichLinkCard({ url, className = '', showToggle = true }: RichLin
           <div className="mt-2 pt-1.5 flex items-center gap-1 text-[10px] text-indigo-600 font-medium truncate">
             <Link2 className="w-3 h-3 shrink-0" />
             <span className="truncate">{hostname}</span>
-            <ExternalLink className="w-3 h-3 ml-auto opacity-0 group-hover:opacity-100 transition-opacity text-slate-400 shrink-0" />
+            <ExternalLink className="w-3 h-3 ml-auto opacity-0 group-hover:opacity-100 touch-action-reveal transition-opacity text-slate-400 shrink-0" />
           </div>
         </div>
 
@@ -162,7 +162,7 @@ export function RichLinkCard({ url, className = '', showToggle = true }: RichLin
             e.stopPropagation();
             setAsSimpleLink(true);
           }}
-          className="absolute top-1.5 right-1.5 opacity-0 group-hover:opacity-100 transition-opacity px-1.5 py-0.5 bg-slate-800/80 hover:bg-slate-900 text-white rounded text-[10px] font-medium shadow-xs"
+          className="absolute top-1.5 right-1.5 opacity-0 group-hover:opacity-100 touch-action-reveal transition-opacity px-1.5 py-0.5 bg-slate-800/80 hover:bg-slate-900 text-white rounded text-[10px] font-medium shadow-xs"
           title="通常テキストリンクで表示"
         >
           通常リンクに切替
