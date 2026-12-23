@@ -4,10 +4,10 @@
  * その日の何番目のバージョンかを示すデイリー番号 (#1, #2, ...) を更新してください。
  */
 export const APP_VERSION = {
-  version: '2026.12.18.2',
-  date: '2026-12-18',
-  releaseNumber: 2,
+  version: '2026.12.23.1',
+  date: '2026-12-23',
+  releaseNumber: 1,
   timeZone: 'Asia/Tokyo (JST)',
-  display: 'v2026.12.18 #2 (JST)',
-  description: 'タブレット利用時の操作性を一括改善（ホバー限定ボタンのタッチ端末常時表示、主要画面の動的ビューポート100dvh化、電子サインの画面回転追従・スタイラス対応、誤プルリフレッシュ防止・iPadセーフエリア/入力ズーム対策）'
+  display: 'v2026.12.23 #1 (JST)',
+  description: '新開発・デプロイ体制（Antigravity一貫運用）への移行および公開動作確認'
 } as const;

@@ -18,6 +18,13 @@ export interface ChangelogEntry {
 
 export const APP_CHANGELOG: ChangelogEntry[] = [
   {
+    version: 'v2026.12.23 #1 (JST)',
+    dateTime: '2026-12-23 09:56 (JST)',
+    items: [
+      '新開発・デプロイ体制への移行に伴う動作確認およびバージョン更新を実施しました。',
+    ],
+  },
+  {
     version: 'v2026.12.18 #2 (JST)',
     dateTime: '2026-12-18 09:05 (JST)',
     items: [
