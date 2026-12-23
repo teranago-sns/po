@@ -36,7 +36,8 @@ import {
   ArrowUpDown,
   ArrowUp,
   ArrowDown,
-  Trash2
+  Trash2,
+  MapPin
 } from 'lucide-react';
 import { User, OfficeMaster, DivisionMaster, DisasterType } from '../types';
 import { API_BASE_URL } from '../config/api';
@@ -52,6 +53,13 @@ import {
   doesUserMatchOffice,
   doesUserMatchDivision,
 } from '../utils/masterResolver';
+import {
+  JAPAN_PREFECTURES,
+  INTENSITY_KEY_TO_SCALE,
+  formatIntensityScale,
+  buildOfficeMonitoringSummary,
+  evaluateQuakeAgainstOfficePrefectures,
+} from '../utils/prefectureUtils';
 
 export interface SafetyConfirmationEvent {
   id: string;
@@ -155,6 +163,7 @@ export const SafetyConfirmation: React.FC<SafetyConfirmationProps> = ({
   const [jmaSettings, setJmaSettings] = useState<{
     enabled: boolean;
     minIntensity: string;
+    areaFilterMode: 'office_prefectures';
     targetScope: string;
     targetOffices: string[];
     notifyWebPush: boolean;
@@ -167,8 +176,9 @@ export const SafetyConfirmation: React.FC<SafetyConfirmationProps> = ({
   }>({
     enabled: true,
     minIntensity: '5minus',
-    targetScope: 'all',
-    targetOffices: ['名古屋', '東京', '大阪', '静岡', '浜松', '本社'],
+    areaFilterMode: 'office_prefectures',
+    targetScope: 'affected_offices',
+    targetOffices: [],
     notifyWebPush: true,
     notifyCompanyEmail: true,
     notifyPersonalEmail: true,
@@ -184,9 +194,22 @@ export const SafetyConfirmation: React.FC<SafetyConfirmationProps> = ({
 
   // JMA Simulation state
   const [simEpicenter, setSimEpicenter] = useState('愛知県西部');
+  const [simPrefecture, setSimPrefecture] = useState('愛知県');
   const [simScale, setSimScale] = useState(50); // 50 = 震度5強
   const [simMagnitude, setSimMagnitude] = useState(6.2);
+  const [simRespectAreaFilter, setSimRespectAreaFilter] = useState(true);
   const [isRunningSimulation, setIsRunningSimulation] = useState(false);
+
+  // 所属営業所マスター（OfficeMaster.location）から監視対象都道府県を自動算出
+  const officeMonitoring = useMemo(
+    () => buildOfficeMonitoringSummary(offices, allUsers),
+    [offices, allUsers]
+  );
+  const jmaMinScale = INTENSITY_KEY_TO_SCALE[jmaSettings.minIntensity] || 45;
+  const simMatchedOffices = useMemo(
+    () => officeMonitoring.officesByPrefecture[simPrefecture] || [],
+    [officeMonitoring, simPrefecture]
+  );
 
   // Modals for Answer and Response Detail View
   const [isMyAnswerModalOpen, setIsMyAnswerModalOpen] = useState(initialTab === 'respond' || !!initialEventId);
@@ -320,14 +343,24 @@ export const SafetyConfirmation: React.FC<SafetyConfirmationProps> = ({
   const handleSaveJmaSettings = async () => {
     try {
       setIsSavingJmaSettings(true);
+      const payload = {
+        ...jmaSettings,
+        areaFilterMode: 'office_prefectures' as const,
+        monitoredPrefectures: officeMonitoring.monitoredPrefectures,
+        targetOffices: officeMonitoring.monitoredOffices.map(item => item.office.name),
+        targetOfficeIds: officeMonitoring.monitoredOffices.map(item => item.office.id),
+      };
       const res = await fetch(`${API_BASE_URL}/safety/auto-trigger-settings`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(jmaSettings)
+        body: JSON.stringify(payload)
       });
       if (res.ok) {
-        setActionMessage({ type: 'success', text: '気象庁連動・自動発動設定を正常に保存・反映しました。' });
-        setTimeout(() => setActionMessage(null), 5000);
+        setActionMessage({
+          type: 'success',
+          text: `気象庁連動・自動発動設定を保存しました（監視対象: ${officeMonitoring.monitoredPrefectures.length > 0 ? officeMonitoring.monitoredPrefectures.join('・') : '住所未設定'}）。`
+        });
+        setTimeout(() => setActionMessage(null), 6000);
       } else {
         setActionMessage({ type: 'error', text: '設定の保存に失敗しました。' });
       }
@@ -361,14 +394,30 @@ export const SafetyConfirmation: React.FC<SafetyConfirmationProps> = ({
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           epicenter: simEpicenter,
+          prefecture: simPrefecture,
           scale: Number(simScale),
-          magnitude: Number(simMagnitude)
+          magnitude: Number(simMagnitude),
+          points: [
+            {
+              pref: simPrefecture,
+              addr: simEpicenter || simPrefecture,
+              scale: Number(simScale),
+            }
+          ],
+          respectAreaFilter: simRespectAreaFilter,
         })
       });
       const result = await res.json();
       if (res.ok && result.success) {
-        setActionMessage({ type: 'success', text: result.message || '疑似地震テスト発動が完了しました！' });
-        setTimeout(() => setActionMessage(null), 6000);
+        if (result.result?.skipped || result.result?.triggered === false) {
+          setActionMessage({
+            type: 'success',
+            text: result.result?.reason || result.message || '対象営業所の所在都道府県外のため自動発報はスキップされました。'
+          });
+        } else {
+          setActionMessage({ type: 'success', text: result.message || '疑似地震テスト発動が完了しました！' });
+        }
+        setTimeout(() => setActionMessage(null), 7000);
         fetchEvents();
         fetchJmaSettings();
       } else {
@@ -2686,7 +2735,7 @@ export const SafetyConfirmation: React.FC<SafetyConfirmationProps> = ({
                       気象庁・地震速報連動 自動発動設定
                     </h2>
                     <p className="text-xs text-slate-500 mt-0.5">
-                      気象庁および防災地震情報APIを1分周期で自動監視し、指定震度以上の地震発生時に安否確認を自動起票・一斉配信します。
+                      気象庁・防災地震情報APIを1分周期で自動監視し、<strong>自社営業所の所在地（都道府県）</strong>で指定震度以上の揺れが観測された場合のみ安否確認を自動発動します。
                     </p>
                   </div>
                 </div>
@@ -2760,12 +2809,97 @@ export const SafetyConfirmation: React.FC<SafetyConfirmationProps> = ({
                   </div>
                 </div>
 
+                {/* 監視対象エリア（所属営業所の所在地・都道府県に自動連動） */}
+                <div className="p-4 rounded-xl bg-slate-50 border border-slate-200 space-y-3">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="flex items-center gap-1.5 text-xs font-extrabold text-slate-800">
+                      <MapPin className="w-4 h-4 text-indigo-600 shrink-0" />
+                      <span>監視対象エリア（拠点マスターの営業所住所・都道府県に自動連動）</span>
+                    </div>
+                    <span className="text-[11px] font-bold text-indigo-700 bg-indigo-50 border border-indigo-200 px-2 py-0.5 rounded-full">
+                      {officeMonitoring.monitoredPrefectures.length}都道府県 / {officeMonitoring.monitoredOffices.length}拠点 監視中
+                    </span>
+                  </div>
+
+                  <p className="text-[11px] text-slate-600 leading-relaxed">
+                    北海道など自社営業所が存在しない都道府県のみの地震は自動スキップされます。監視エリアを変更・追加する場合は、管理画面の「拠点マスター」で各営業所の所在地（住所）を更新してください。
+                  </p>
+
+                  {officeMonitoring.monitoredPrefectures.length > 0 ? (
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                      {officeMonitoring.monitoredPrefectures.map((pref) => {
+                        const prefOffices = officeMonitoring.officesByPrefecture[pref] || [];
+                        return (
+                          <div
+                            key={pref}
+                            className="bg-white border border-slate-200 rounded-lg px-3 py-2 flex items-start justify-between gap-2"
+                          >
+                            <div className="min-w-0">
+                              <div className="flex items-center gap-1.5">
+                                <span className="inline-block px-1.5 py-0.5 text-[10px] font-black rounded bg-indigo-600 text-white shrink-0">
+                                  {pref}
+                                </span>
+                                <span className="text-xs font-bold text-slate-800 truncate">
+                                  {prefOffices.map(o => o.office.name).join('・')}
+                                </span>
+                              </div>
+                              <div className="text-[10px] text-slate-500 mt-1 truncate">
+                                {prefOffices.map(o => o.location).filter(Boolean).join(' / ')}
+                              </div>
+                            </div>
+                            <span className="text-[10px] font-mono font-bold text-slate-500 shrink-0 mt-0.5">
+                              {prefOffices.reduce((acc, o) => acc + o.memberCount, 0)}名
+                            </span>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  ) : (
+                    <div className="p-3 bg-rose-50 border border-rose-200 rounded-lg text-xs text-rose-800 font-bold flex items-start gap-2">
+                      <AlertTriangle className="w-4 h-4 text-rose-600 shrink-0 mt-0.5" />
+                      <span>
+                        拠点マスターに住所（都道府県）が登録されている営業所がありません。管理画面の「拠点マスター」で各営業所の所在地を登録してください。
+                      </span>
+                    </div>
+                  )}
+
+                  {officeMonitoring.unresolvedOffices.length > 0 && (
+                    <div className="p-2.5 bg-amber-50 border border-amber-200 rounded-lg text-[11px] text-amber-900 flex items-start gap-2">
+                      <AlertCircle className="w-4 h-4 text-amber-600 shrink-0 mt-0.5" />
+                      <div>
+                        <span className="font-bold">
+                          住所未登録（都道府県判別不可）のため監視対象外の拠点（{officeMonitoring.unresolvedOffices.length}件）：
+                        </span>
+                        <span className="ml-1">
+                          {officeMonitoring.unresolvedOffices.map(o => o.office.name).join('、')}
+                        </span>
+                      </div>
+                    </div>
+                  )}
+                </div>
+
                 {/* Target Scope */}
                 <div>
                   <label className="block text-xs font-bold text-slate-700 mb-2">
-                    自動発動時の対象者範囲
+                    該当エリアで検知した際の配信対象範囲
                   </label>
                   <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                    <button
+                      type="button"
+                      onClick={() => setJmaSettings(prev => ({ ...prev, targetScope: 'affected_offices' }))}
+                      className={`p-3 sm:p-3.5 rounded-xl border text-left transition-all cursor-pointer flex items-center justify-between ${
+                        jmaSettings.targetScope === 'affected_offices'
+                          ? 'bg-indigo-50 border-indigo-300 ring-2 ring-indigo-100 text-indigo-900'
+                          : 'bg-white border-slate-200 text-slate-700 hover:bg-slate-50'
+                      }`}
+                    >
+                      <div>
+                        <div className="font-bold text-xs">該当都道府県の営業所メンバーのみ（推奨）</div>
+                        <div className="text-[10px] text-slate-500 mt-0.5">基準震度以上を観測した都道府県の所属営業所社員のみへ配信</div>
+                      </div>
+                      {jmaSettings.targetScope === 'affected_offices' && <Check className="w-4 h-4 text-indigo-600 shrink-0" />}
+                    </button>
+
                     <button
                       type="button"
                       onClick={() => setJmaSettings(prev => ({ ...prev, targetScope: 'all' }))}
@@ -2777,25 +2911,9 @@ export const SafetyConfirmation: React.FC<SafetyConfirmationProps> = ({
                     >
                       <div>
                         <div className="font-bold text-xs">全社一斉発動（全事業所・全部署）</div>
-                        <div className="text-[10px] text-slate-500 mt-0.5">全社員（{allUsers.length}名）に回答依頼を通知（推奨）</div>
+                        <div className="text-[10px] text-slate-500 mt-0.5">いずれかの営業所所在地で検知したら全社員（{allUsers.length}名）へ通知</div>
                       </div>
                       {jmaSettings.targetScope === 'all' && <Check className="w-4 h-4 text-indigo-600 shrink-0" />}
-                    </button>
-
-                    <button
-                      type="button"
-                      onClick={() => setJmaSettings(prev => ({ ...prev, targetScope: 'affected_offices' }))}
-                      className={`p-3 sm:p-3.5 rounded-xl border text-left transition-all cursor-pointer flex items-center justify-between ${
-                        jmaSettings.targetScope === 'affected_offices'
-                          ? 'bg-indigo-50 border-indigo-300 ring-2 ring-indigo-100 text-indigo-900'
-                          : 'bg-white border-slate-200 text-slate-700 hover:bg-slate-50'
-                      }`}
-                    >
-                      <div>
-                        <div className="font-bold text-xs">震源周辺・主要拠点のみ</div>
-                        <div className="text-[10px] text-slate-500 mt-0.5">名古屋・東京・大阪・静岡など該当エリア拠点のみ</div>
-                      </div>
-                      {jmaSettings.targetScope === 'affected_offices' && <Check className="w-4 h-4 text-indigo-600 shrink-0" />}
                     </button>
                   </div>
                 </div>
@@ -2907,24 +3025,34 @@ export const SafetyConfirmation: React.FC<SafetyConfirmationProps> = ({
                 </p>
 
                 <div className="mt-5 space-y-4">
-                  {/* Epicenter selector */}
+                  {/* Epicenter & Prefecture presets */}
                   <div>
                     <label className="block text-xs font-bold text-slate-800 mb-1.5">
-                      想定震源地
+                      想定震源地・エリアプリセット
                     </label>
                     <div className="flex flex-wrap gap-1.5 mb-2">
-                      {['愛知県西部', '静岡県東部', '東京湾', '大阪府北部', '能登半島', '日向灘'].map(place => (
+                      {[
+                        { label: '愛知県西部', epicenter: '愛知県西部', pref: '愛知県' },
+                        { label: '静岡県東部', epicenter: '静岡県東部', pref: '静岡県' },
+                        { label: '東京湾', epicenter: '東京湾', pref: '東京都' },
+                        { label: '大阪府北部', epicenter: '大阪府北部', pref: '大阪府' },
+                        { label: '北海道（対象外確認）', epicenter: '釧路沖', pref: '北海道' },
+                        { label: '能登半島', epicenter: '能登半島沖', pref: '石川県' },
+                      ].map(preset => (
                         <button
-                          key={place}
+                          key={preset.label}
                           type="button"
-                          onClick={() => setSimEpicenter(place)}
+                          onClick={() => {
+                            setSimEpicenter(preset.epicenter);
+                            setSimPrefecture(preset.pref);
+                          }}
                           className={`text-[11px] px-2 py-0.5 rounded-md border font-bold transition-all cursor-pointer ${
-                            simEpicenter === place
+                            simEpicenter === preset.epicenter && simPrefecture === preset.pref
                               ? 'bg-rose-600 text-white border-rose-600 shadow-xs'
                               : 'bg-white text-slate-700 border-slate-200 hover:bg-slate-100'
                           }`}
                         >
-                          {place}
+                          {preset.label}
                         </button>
                       ))}
                     </div>
@@ -2937,10 +3065,28 @@ export const SafetyConfirmation: React.FC<SafetyConfirmationProps> = ({
                     />
                   </div>
 
+                  {/* Observed Prefecture selector */}
+                  <div>
+                    <label className="block text-xs font-bold text-slate-800 mb-1.5">
+                      想定観測都道府県（地域判定に使用）
+                    </label>
+                    <select
+                      value={simPrefecture}
+                      onChange={e => setSimPrefecture(e.target.value)}
+                      className="w-full text-xs font-bold border border-slate-300 rounded-lg p-2 bg-white"
+                    >
+                      {JAPAN_PREFECTURES.map(pref => (
+                        <option key={pref} value={pref}>
+                          {pref}{officeMonitoring.officesByPrefecture[pref] ? `（自社拠点あり: ${officeMonitoring.officesByPrefecture[pref].map(o => o.office.name).join('・')}）` : '（自社拠点なし）'}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+
                   {/* Intensity selector */}
                   <div>
                     <label className="block text-xs font-bold text-slate-800 mb-1.5">
-                      想定最大震度
+                      想定観測震度
                     </label>
                     <select
                       value={simScale}
@@ -2971,6 +3117,35 @@ export const SafetyConfirmation: React.FC<SafetyConfirmationProps> = ({
                       className="w-full accent-rose-600"
                     />
                   </div>
+
+                  {/* Area filter preview */}
+                  <div
+                    className={`p-2.5 rounded-lg border text-[11px] font-bold ${
+                      simMatchedOffices.length > 0 && Number(simScale) >= jmaMinScale
+                        ? 'bg-rose-100/80 border-rose-300 text-rose-900'
+                        : 'bg-white/90 border-slate-200 text-slate-700'
+                    }`}
+                  >
+                    {simMatchedOffices.length > 0 ? (
+                      Number(simScale) >= jmaMinScale ? (
+                        <>判定プレビュー：「{simPrefecture}」に営業所（{simMatchedOffices.map(o => o.office.name).join('・')}）あり → 発動対象</>
+                      ) : (
+                        <>判定プレビュー：想定震度が設定基準（{formatIntensityScale(jmaMinScale)}）未満のため通常はスキップ</>
+                      )
+                    ) : (
+                      <>判定プレビュー：「{simPrefecture}」に自社営業所がないため、地域フィルター適用時は自動スキップされます</>
+                    )}
+                  </div>
+
+                  <label className="flex items-start gap-2 cursor-pointer text-[11px] font-bold text-slate-700">
+                    <input
+                      type="checkbox"
+                      checked={simRespectAreaFilter}
+                      onChange={e => setSimRespectAreaFilter(e.target.checked)}
+                      className="rounded text-rose-600 focus:ring-rose-500 w-3.5 h-3.5 mt-0.5"
+                    />
+                    <span>営業所所在地の地域フィルターを本番同様に適用してテストする</span>
+                  </label>
                 </div>
               </div>
 
@@ -2989,7 +3164,7 @@ export const SafetyConfirmation: React.FC<SafetyConfirmationProps> = ({
                   疑似地震で連動テスト発動を実行
                 </button>
                 <p className="text-[10px] text-center text-rose-700 mt-2 font-medium">
-                  ※【テスト】表示付きで全社に回答URL付き通知が送信されます
+                  ※発動時は【テスト】表示付きで、設定された対象範囲へ回答URL付き通知が送信されます
                 </p>
               </div>
             </div>
@@ -3019,32 +3194,47 @@ export const SafetyConfirmation: React.FC<SafetyConfirmationProps> = ({
               <div className="divide-y divide-slate-100 max-h-[360px] overflow-y-auto">
                 {recentQuakes && recentQuakes.length > 0 ? (
                   recentQuakes.map((q, idx) => {
-                    const maxScale = q.earthquake?.maxScale || q.maxScale || 0;
-                    const scaleStr = maxScale >= 70 ? '震度7' : maxScale >= 60 ? '震度6強' : maxScale >= 55 ? '震度6弱' : maxScale >= 50 ? '震度5強' : maxScale >= 45 ? '震度5弱' : maxScale >= 40 ? '震度4' : maxScale >= 30 ? '震度3' : maxScale >= 20 ? '震度2' : '震度1';
-                    const isOverThreshold = maxScale >= 45;
+                    const evalRes = evaluateQuakeAgainstOfficePrefectures(q, officeMonitoring, jmaMinScale);
+                    const maxScale = evalRes.nationwideMaxScale;
+                    const scaleStr = formatIntensityScale(maxScale);
                     const time = q.earthquake?.time || q.time || '';
                     const name = q.earthquake?.hypocenter?.name || q.hypocenter?.name || '震源地不明';
                     const mag = q.earthquake?.hypocenter?.magnitude || q.hypocenter?.magnitude || '-';
 
                     return (
-                      <div key={q.id || idx} className="py-3 flex items-center justify-between text-xs">
-                        <div className="space-y-0.5">
-                          <div className="flex items-center gap-2">
+                      <div key={q.id || idx} className="py-3 flex items-center justify-between gap-2 text-xs">
+                        <div className="space-y-1 min-w-0">
+                          <div className="flex flex-wrap items-center gap-2">
                             <span className="font-extrabold text-slate-800">{name}</span>
                             <span className="text-[11px] font-mono text-slate-500">M{mag}</span>
+                            {evalRes.isMatched ? (
+                              <span className="px-1.5 py-0.5 rounded bg-rose-100 text-rose-800 border border-rose-300 text-[10px] font-black">
+                                対象拠点で{formatIntensityScale(evalRes.monitoredAreaMaxScale)}観測
+                              </span>
+                            ) : evalRes.hasPointsData ? (
+                              evalRes.monitoredAreaMaxScale > 0 ? (
+                                <span className="px-1.5 py-0.5 rounded bg-slate-100 text-slate-600 border border-slate-200 text-[10px] font-bold">
+                                  拠点エリア最大 {formatIntensityScale(evalRes.monitoredAreaMaxScale)}（基準未満）
+                                </span>
+                              ) : (
+                                <span className="px-1.5 py-0.5 rounded bg-slate-100 text-slate-500 border border-slate-200 text-[10px] font-bold">
+                                  対象エリア外（スキップ）
+                                </span>
+                              )
+                            ) : null}
                           </div>
                           <div className="text-[11px] text-slate-400 font-mono">{time}</div>
                         </div>
 
-                        <div className="flex items-center gap-2">
+                        <div className="flex items-center gap-2 shrink-0">
                           <span className={`px-2.5 py-1 rounded-full text-xs font-black border ${
-                            isOverThreshold 
-                              ? 'bg-rose-100 text-rose-800 border-rose-300 animate-bounce' 
-                              : maxScale >= 30 
-                              ? 'bg-amber-100 text-amber-800 border-amber-200' 
+                            evalRes.isMatched
+                              ? 'bg-rose-100 text-rose-800 border-rose-300'
+                              : maxScale >= 45
+                              ? 'bg-amber-50 text-amber-800 border-amber-200'
                               : 'bg-slate-100 text-slate-700 border-slate-200'
                           }`}>
-                            {scaleStr}
+                            全国最大 {scaleStr}
                           </span>
                         </div>
                       </div>
@@ -3064,7 +3254,7 @@ export const SafetyConfirmation: React.FC<SafetyConfirmationProps> = ({
                 <div className="flex items-center gap-2">
                   <Clock className="w-5 h-5 text-indigo-600" />
                   <h3 className="text-sm font-extrabold text-slate-800">
-                    自動発動・シミュレーション履歴ログ
+                    自動発動・スキップ判定履歴ログ
                   </h3>
                 </div>
                 <span className="text-[11px] text-slate-400 font-mono">
@@ -3074,37 +3264,75 @@ export const SafetyConfirmation: React.FC<SafetyConfirmationProps> = ({
 
               <div className="divide-y divide-slate-100 max-h-[360px] overflow-y-auto">
                 {jmaSettings.logs && jmaSettings.logs.length > 0 ? (
-                  jmaSettings.logs.map((log: any, idx: number) => (
-                    <div key={log.id || idx} className="py-3 flex items-center justify-between text-xs">
-                      <div className="space-y-0.5">
-                        <div className="flex items-center gap-2">
-                          <span className="font-extrabold text-slate-800">{log.epicenter}</span>
-                          <span className="font-bold text-rose-700">{log.maxScaleText}</span>
-                          {log.isSimulated && (
-                            <span className="text-[10px] px-1.5 py-0.2 rounded bg-amber-100 text-amber-800 font-bold border border-amber-200">
-                              疑似テスト
-                            </span>
-                          )}
-                        </div>
-                        <div className="text-[11px] text-slate-400 font-mono">
-                          {new Date(log.time).toLocaleString('ja-JP')}
-                        </div>
-                      </div>
+                  jmaSettings.logs.map((log: any, idx: number) => {
+                    const isSkipped = Boolean(
+                      log.status === 'skipped_area' ||
+                      log.status === 'skipped_cooldown' ||
+                      log.status === 'skipped_intensity' ||
+                      (!log.eventId && log.reason)
+                    );
+                    const skipLabel =
+                      log.status === 'skipped_area'
+                        ? '対象エリア外スキップ'
+                        : log.status === 'skipped_cooldown'
+                        ? '24時間連送抑制'
+                        : 'スキップ';
 
-                      <button
-                        onClick={() => {
-                          setSelectedEventId(log.eventId);
-                          setActiveTab('dashboard');
-                        }}
-                        className="text-xs text-indigo-600 hover:text-indigo-800 font-bold px-2.5 py-1 rounded-lg bg-indigo-50 hover:bg-indigo-100 transition-colors cursor-pointer"
-                      >
-                        集計を表示 →
-                      </button>
-                    </div>
-                  ))
+                    return (
+                      <div key={log.id || idx} className="py-3 flex items-center justify-between gap-2 text-xs">
+                        <div className="space-y-0.5 min-w-0">
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            <span className="font-extrabold text-slate-800">{log.epicenter}</span>
+                            <span className={`font-bold ${isSkipped ? 'text-slate-600' : 'text-rose-700'}`}>
+                              {log.maxScaleText}
+                            </span>
+                            {isSkipped && (
+                              <span className="text-[10px] px-1.5 py-0.5 rounded bg-slate-100 text-slate-600 font-bold border border-slate-200">
+                                {skipLabel}
+                              </span>
+                            )}
+                            {log.isSimulated && (
+                              <span className="text-[10px] px-1.5 py-0.5 rounded bg-amber-100 text-amber-800 font-bold border border-amber-200">
+                                疑似テスト
+                              </span>
+                            )}
+                          </div>
+                          {log.matchedOffices && Array.isArray(log.matchedOffices) && log.matchedOffices.length > 0 && (
+                            <div className="text-[11px] text-indigo-700 font-semibold">
+                              対象拠点: {log.matchedOffices.join('・')}
+                            </div>
+                          )}
+                          {log.reason && (
+                            <div className="text-[11px] text-slate-500 leading-snug">
+                              {log.reason}
+                            </div>
+                          )}
+                          <div className="text-[11px] text-slate-400 font-mono">
+                            {new Date(log.time).toLocaleString('ja-JP')}
+                          </div>
+                        </div>
+
+                        {log.eventId ? (
+                          <button
+                            onClick={() => {
+                              setSelectedEventId(log.eventId);
+                              setActiveTab('dashboard');
+                            }}
+                            className="text-xs text-indigo-600 hover:text-indigo-800 font-bold px-2.5 py-1 rounded-lg bg-indigo-50 hover:bg-indigo-100 transition-colors cursor-pointer shrink-0"
+                          >
+                            集計を表示 →
+                          </button>
+                        ) : (
+                          <span className="text-[10px] text-slate-400 font-bold shrink-0">
+                            未発報
+                          </span>
+                        )}
+                      </div>
+                    );
+                  })
                 ) : (
                   <div className="py-8 text-center text-xs text-slate-400">
-                    自動発動の履歴ログはまだありません。
+                    自動発動・判定の履歴ログはまだありません。
                   </div>
                 )}
               </div>

@@ -4,10 +4,10 @@
  * その日の何番目のバージョンかを示すデイリー番号 (#1, #2, ...) を更新してください。
  */
 export const APP_VERSION = {
-  version: '2026.12.23.1',
+  version: '2026.12.23.2',
   date: '2026-12-23',
-  releaseNumber: 1,
+  releaseNumber: 2,
   timeZone: 'Asia/Tokyo (JST)',
-  display: 'v2026.12.23 #1 (JST)',
-  description: '新開発・デプロイ体制（Antigravity一貫運用）への移行および公開動作確認'
+  display: 'v2026.12.23 #2 (JST)',
+  description: '安否確認の気象庁・地震速報連動を拠点マスターの営業所住所（都道府県）単位での監視・自動発動仕様へ改修（監視対象都道府県一覧・リアルタイムフィードの対象内外判定・北海道など対象外テスト対応・スキップ履歴表示）'
 } as const;
