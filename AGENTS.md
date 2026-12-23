@@ -12,7 +12,7 @@
 - **理由**: 本アプリは社内NAS（Synology）やオンプレミスサーバー向けに、UI上の管理画面から最新の推奨バックエンドコードをエクスポート・確認・コピーできる仕組みを提供しているためです。更新日時が明記されていることで、運用者がサーバーコードの新旧バージョンをひと目で判別できるようになります。
 
 ### ② パッケージ追加・更新時の `package.json` 明示提示義務
-- **必須要件**: 新たな npm パッケージを追加（`install_applet_package` 実行）または `package.json` のスクリプトや依存関係を更新する際は、**必ずユーザーに対して「追加したパッケージ名」「バージョン/用途」「package.json の差分または更新内容」をチャット上で分かりやすく提示・報告**してください。
+- **必須要件**: 新たな npm パッケージを追加（`npm install <pkg>` 実行）または `package.json` のスクリプトや依存関係を更新する際は、**必ずユーザーに対して「追加したパッケージ名」「バージョン/用途」「package.json の差分または更新内容」をチャット上で分かりやすく提示・報告**してください。
 - **実行順序**: パッケージの追加が必要な場合は、コード内で import 文を書く前に必ずパッケージのインストールを完了させてください。
 
 ### ③ 「質問です」等の質問・相談時の対応原則（コード改変の禁止）
@@ -20,7 +20,7 @@
 - **改変のタイミング**: ユーザーから「修正してください」「反映をお願いします」「〜を実装してください」等の明示的な変更指示・修正依頼を受けた段階でのみ、コードの改変・ビルド作業を実施してください。
 
 ### ④ フロントエンド通信時の `API_BASE_URL` 必須利用義務（相対パス `/api` の禁止）
-- **必須要件**: 本システムは **GitHub Pages（フロントエンド: `https://micchy-ken.github.io/teranago-sns-new/`）** から **Synology NAS（バックエンド: `https://sns.teranago.synology.me/api`）** へクロスオリジンで API 通信を行うアーキテクチャです。
+- **必須要件**: 本システムは **GitHub Pages（フロントエンド: `https://teranago-sns.github.io/po/`）** から **Synology NAS（バックエンド: `https://sns.teranago.synology.me/api`）** へクロスオリジンで API 通信を行うアーキテクチャです。
 - **禁止事項**: フロントエンド（React / 各コンポーネント内）で `fetch('/api/...')` や `fetch(\`/api/...\`)` のように**相対パスを直接ハードコードすることは厳禁**です（GitHub Pages は静的ホスティングのため POST リクエスト時に `405 Method Not Allowed` となり通信が失敗します）。
 - **実装ルール**: すべての API 通信は必ず `import { API_BASE_URL } from '../config/api'`（または `./config/api`）をインポートし、`fetch(\`${API_BASE_URL}/...\`)` の形式で呼び出さなければなりません。
 
@@ -60,11 +60,15 @@
 - **必須要件**: ユーザーから「動かなくなった」「表示されない」「容量・行数が減っている」等の違和感や不具合の指摘を受けた際、**「問題ありません」「100%動きます」等の根拠なき過信・即答を厳禁**とします。
 - **行動原則**: 直前に提示したコードとユーザー環境の元コードを必ず厳密に diff 突合し、「何が削られたのか」「なぜ現象が発生したのか」を客観的事実に基づいて徹底調査・報告すること。
 
-### ⑪ フロントエンド／バックエンド分業体制（Antigravity 向け構築指示書方式）
-- **役割分担（原則）**: 今後の機能追加・改修においては、**AI Studio 側はフロントエンド実装（React / TypeScript / Tailwind CSS）およびバックエンド構築指示書の作成**を担当し、**バックエンド側（Synology NAS 上の本番 API サーバー・DB DDL 適用・コンテナ再ビルド・再起動・疎通確認）は Antigravity へ依頼する分業体制**を基本とします。
-- **バックエンド非改変の原則**: ユーザーから明示的にリポジトリ内のサーバーコード改修を求められない限り、このリポジトリ内のバックエンド関連ファイル（`server.ts`、`routes/*.js`、`ssms-db-setup.sql`、`src/components/RecommendServerCode.ts` 等）は直接改変・複製せず、本番 NAS 環境（Antigravity 管理側）を正（Single Source of Truth）として扱います。
-- **Antigravity 向け指示書の提示ルール**: バックエンド側の新規構築・API 追加・DB スキーマ変更・権限変更を伴う場合は、フロントエンドと 100% 一致する API 契約・DDL・セキュリティ要件（権限チェック／IDOR 対策／非公開ファイル配信等）・JST 準拠・検証チェックリストをまとめた **Antigravity 向け構築指示書**を作成（`/DOC/` 配下へ保存およびチャット上にそのまま渡せる形式で提示）してください。
-- **フロントエンド側の耐障害性**: バックエンド反映前でもフロントエンドがクラッシュしないよう、未実装エンドポイント（404 等）に対する安全なハンドリングを維持してください。
+### ⑪ Antigravity 一本化開発・デプロイ運用ルール（フロントエンド＋バックエンド統合管理）
+- **統合管理体制**: フロントエンド（ローカル `C:\dev\po` → GitHub `teranago-sns/po` → GitHub Pages `https://teranago-sns.github.io/po/`）およびバックエンド（Synology NAS `\\diskstation\docker\sns-api` / `/volume1/docker/sns-api`）の双方を **Antigravity 上で直接開発・検証・デプロイする一本化体制** を基本とします。
+- **バックエンドの正（Single Source of Truth）**: 本番バックエンドの正は Synology NAS 側（`\\diskstation\docker\sns-api`）とし、バックエンド改修・デプロイは `\\diskstation\docker\sns-api\AGENTS.md`（SSH `deploy@192.168.24.50:36122` / `/usr/local/bin/docker-compose up -d --build` / `/api/health` 検証）に従って実施します。本リポジトリ（`po`）内の `server.ts` / `routes/*.js` / `ssms-db-setup.sql` / `src/components/RecommendServerCode.ts` は、ユーザーから明示的な同期指示があった場合のみ更新します。
+- **フロントエンドのビルド・デプロイ手順**:
+  1. コード改修・バージョン更新（`src/config/version.ts`・`src/config/changelog.ts`）後、必ずローカルで `npm run lint`（`tsc --noEmit`）および `VITE_BASE_PATH=/po/ npm run build` がエラーなく通ることを確認する。
+  2. ステージング前に `.env`・`uploads/`・`data/` 等の機密／ローカルデータが含まれていないことを確認する。
+  3. ユーザーから「反映」「デプロイ」「プッシュ」等の指示を受けた場合、ローカル設定（`user.name = micchy-ken` / `user.email = micchy.k@gmail.com`・`git config --global` は変更禁止）のまま `git commit` & `git push origin main` を実行する（`.github/workflows/deploy.yml` により GitHub Pages へ自動公開）。
+  4. `git` が PATH に無い環境では `C:\Program Files\Git\cmd\git.exe` または最新版の `%LOCALAPPDATA%\GitHubDesktop\app-*\resources\app\git\cmd\git.exe`（`-c credential.helper=manager`）を使用する。
+- **フロントエンド側の耐障害性**: API 追加・変更を伴う改修でも、未反映環境や一時障害時にフロントエンドがクラッシュしない安全なハンドリング（404/503 等の適切なフォールバック）を維持してください。
 
 ### ⑫ 改定履歴（`src/config/changelog.ts`）の毎回追記義務（フロントエンド完結管理）
 - **必須要件**: 機能追加・仕様変更・不具合修正などにより `/src/config/version.ts` をバージョンアップする際は、**必ず同時に `/src/config/changelog.ts`（`APP_CHANGELOG` 配列の先頭）へ改定履歴を1件追記**してください。
@@ -80,8 +84,8 @@
 
 | 区分 | 採用技術 / 仕様 | 備考 |
 | :--- | :--- | :--- |
-| **フロントエンド** | GitHub Pages (`https://micchy-ken.github.io/teranago-sns-new/`) | React 19 + TypeScript + Vite + Tailwind CSS v4 + Motion、SPA 構成、PWA 対応 (`/public/sw.js`, `manifest.json`) |
-| **バックエンド** | Synology NAS (`https://sns.teranago.synology.me/api`) | Express (Node.js) on `http://0.0.0.0:3000` / 開発環境 `tsx server.ts` / 本番環境 `node dist/server.cjs` |
+| **フロントエンド** | GitHub Pages (`https://teranago-sns.github.io/po/`) | React 19 + TypeScript + Vite 6 + Tailwind CSS v4 + Motion、SPA 構成、PWA 対応 (`/public/sw.js`, `manifest.json`)、ローカル作業ディレクトリ `C:\dev\po` |
+| **バックエンド** | Synology NAS (`https://sns.teranago.synology.me/api`) | Express (Node.js) / Docker コンテナ `sns-api-container` (`0.0.0.0:3001`) / 実体 `\\diskstation\docker\sns-api` |
 | **API 通信** | `API_BASE_URL` 経由のクロスオリジン通信 | `/src/config/api.ts` で環境に応じたベースURLを一元管理 |
 | **マスター体系** | 拠点・部署・役職マスターID/コード主軸 | `officeId`, `divisionId`, `positionId` によるID照合と名称互換のハイブリッド |
 | **アイコン** | `lucide-react` | カスタム SVG アイコンの作成は禁止、Lucide から Named Import |
@@ -113,11 +117,14 @@
 
 1. **要求確認**: ユーザーの要望範囲を正確に把握し、不要な機能の勝手な追加を避ける。
 2. **実装 & 同期**:
-   - 原則として分業体制（ルール⑪）に従い、本リポジトリではフロントエンド実装を行い、バックエンド変更が必要な場合は Antigravity 向け構築指示書（API 契約・DDL・セキュリティ要件・検証手順）を作成する。
-   - 例外的にユーザーからリポジトリ内サーバー側の直接改修を指示された場合のみ、`server.ts`、`RecommendServerCode.ts`、および該当する `routes/*.js` をセットで更新・同期する（フロントエンドのみの改修時はサーバーファイル更新不要）。
+   - 一本化運用ルール（ルール⑪）に従い、フロントエンドは `C:\dev\po`、本番バックエンドは `\\diskstation\docker\sns-api` で直接改修・整合させる。
+   - 本リポジトリ内の `server.ts` / `RecommendServerCode.ts` / `routes/*.js` は、ユーザーから明示的な同期指示があった場合のみ更新する。
    - バージョンアップ時は `/src/config/version.ts`（ルール⑦）と `/src/config/changelog.ts`（ルール⑫：JST日時＋機能の箇条書き）を必ずセットで更新する。
-   - パッケージ追加時はインストールを実行し、内容をユーザーへ提示。
-   - 既存コードのフォールバック・例外処理が削られていないことを確認。
-3. **ビルド検証**: `compile_applet` または `lint_applet` を実行し、TypeScript コンパイルエラーやビルド破壊がないことを確認する。
-4. **完了報告**: 実装内容および `package.json` の変更点等を簡潔に報告する。バックエンド改修が必要な場合は Antigravity 向け指示書を提示し、例外的にリポジトリ内モジュール（`routes/*.js`）へ直接変更を加えた場合のみ全文（完全版コード）を提示する（サーバー変更がない場合は開示不要）。
+   - パッケージ追加時は `npm install` を実行し、内容と差分をユーザーへ提示する。
+   - 既存コードのフォールバック・例外処理が削られていないことを確認する。
+3. **ビルド・疎通検証**:
+   - フロントエンド: `npm run lint`（`tsc --noEmit`）および `VITE_BASE_PATH=/po/ npm run build` を実行し、型エラーやビルド破壊がないことを確認する。
+   - バックエンド（変更時）: `\\diskstation\docker\sns-api\AGENTS.md` に従い構文チェック・コンテナ再ビルド・`/api/health` およびエンドポイント疎通確認を行う。
+4. **デプロイ・完了報告**:
+   - ユーザーから反映指示がある場合は `git push origin main`（GitHub Actions 経由で GitHub Pages 公開）および必要に応じ NAS バックエンドのデプロイを実施し、検証結果・変更点（`package.json` 差分等）を簡潔に報告する。
 
