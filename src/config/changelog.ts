@@ -18,6 +18,14 @@ export interface ChangelogEntry {
 
 export const APP_CHANGELOG: ChangelogEntry[] = [
   {
+    version: 'v2026.12.25 #2 (JST)',
+    dateTime: '2026-12-25 17:21 (JST)',
+    items: [
+      'PC のデスクトップ通知（Web Push トースト）の動作を改善し、チャット・メール・掲示板・予定などの通常通知は OS 標準時間で自動的に通知センターへ引っ込むようにしました（通知センターの履歴には残ります）。',
+      '安否確認（手動発報・未回答リマインド・地震速報自動発動）の緊急通知のみ、従来どおり手動で操作・閉じるまで画面上に表示を維持します（あわせて Service Worker のキャッシュバージョンも更新）。',
+    ],
+  },
+  {
     version: 'v2026.12.25 #1 (JST)',
     dateTime: '2026-12-25 14:35 (JST)',
     items: [

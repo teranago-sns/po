@@ -4,10 +4,10 @@
  * その日の何番目のバージョンかを示すデイリー番号 (#1, #2, ...) を更新してください。
  */
 export const APP_VERSION = {
-  version: '2026.12.25.1',
+  version: '2026.12.25.2',
   date: '2026-12-25',
-  releaseNumber: 1,
+  releaseNumber: 2,
   timeZone: 'Asia/Tokyo (JST)',
-  display: 'v2026.12.25 #1 (JST)',
-  description: '資格管理からA4縦の運転免許証・資格証確認書をPDF／印刷出力できる機能を追加（単体出力・台帳一覧からの複数選択一括出力・表裏自動割当／入替／90度回転・PDF写しの自動画像化対応）'
+  display: 'v2026.12.25 #2 (JST)',
+  description: 'PCデスクトップ通知（Web Push）の自動消去対応（通常通知はOS標準時間で自動で通知センターへ引っ込み、安否確認の緊急通知のみ手動で閉じるまで表示を維持）'
 } as const;

@@ -1495,7 +1495,7 @@ export default function App() {
               url: '?tab=mail',
               tag: `personal-mail-important-${latestImp.uidl}`,
               renotify: true,
-              requireInteraction: true,
+              requireInteraction: false,
             });
           }
         }

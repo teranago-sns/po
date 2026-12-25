@@ -755,7 +755,7 @@ export async function triggerPushNotification(params: {
   const payload = {
     ...params,
     url: normalizedUrl,
-    requireInteraction: params.requireInteraction !== undefined ? params.requireInteraction : true,
+    requireInteraction: params.requireInteraction !== undefined ? params.requireInteraction : false,
     renotify: params.renotify,
     silent: params.silent,
     data: {

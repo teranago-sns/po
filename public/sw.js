@@ -1,7 +1,7 @@
 // Service Worker for TERAPO
-// Version: 2026.12.18.2
-const CACHE_NAME = 'teranago-sns-v20261218-2';
-const IMAGE_CACHE_NAME = 'teranago-image-cache-v20261218-2';
+// Version: 2026.12.25.2
+const CACHE_NAME = 'teranago-sns-v20261225-2';
+const IMAGE_CACHE_NAME = 'teranago-image-cache-v20261225-2';
 const ASSETS_TO_CACHE = [
   './',
   './index.html',
@@ -248,6 +248,23 @@ function resolveSwUrl(rawUrl) {
   }
 }
 
+// 安否確認通知かどうかを判定（緊急通知のため手動で閉じるまで表示を維持する対象）
+function isSafetyConfirmationNotification(payload, notificationData) {
+  const tag = String((payload && payload.tag) || (notificationData && notificationData.tag) || '').toLowerCase();
+  if (tag.startsWith('safety_') || tag.startsWith('safety-')) {
+    return true;
+  }
+  const data = (payload && payload.data) || (notificationData && notificationData.data) || {};
+  if (data && (data.tab === 'safety_confirmation' || Boolean(data.safetyEventId))) {
+    return true;
+  }
+  const urlStr = String((payload && payload.url) || (data && data.url) || '');
+  if (/[?&](tab=safety_confirmation|safetyEventId=)/i.test(urlStr)) {
+    return true;
+  }
+  return false;
+}
+
 // Push Event: バックグラウンドでの通知受信
 self.addEventListener('push', (event) => {
   // 旧環境（開発・評価用）では通知重複防止のため一切表示せず購読を自動解除
@@ -266,7 +283,7 @@ self.addEventListener('push', (event) => {
     badge: defaultIcon,
     data: { url: defaultScope },
     tag: 'notif_' + Date.now(),
-    requireInteraction: true,
+    requireInteraction: false,
     renotify: true,
     silent: false,
     timestamp: Date.now(),
@@ -290,7 +307,8 @@ self.addEventListener('push', (event) => {
           receivedAt: Date.now()
         },
         tag: payload.tag || ('notif_' + Date.now()),
-        requireInteraction: payload.requireInteraction !== undefined ? !!payload.requireInteraction : true,
+        // 通常通知はOS標準時間で自動で引っ込むようにし、安否確認通知のみ手動で閉じるまで維持する
+        requireInteraction: false,
         renotify: payload.renotify !== undefined ? !!payload.renotify : true,
         silent: false,
         timestamp: payload.timestamp || Date.now(),
@@ -300,6 +318,9 @@ self.addEventListener('push', (event) => {
       notificationData.body = event.data.text();
     }
   }
+
+  const isSafetyNotification = isSafetyConfirmationNotification(payload, notificationData);
+  notificationData.requireInteraction = isSafetyNotification;
 
   // アクティブなクライアントタブへ即時メッセージを中継
   const notifyClientsPromise = clients.matchAll({ type: 'window', includeUncontrolled: true }).then((clientList) => {
@@ -342,7 +363,7 @@ self.addEventListener('push', (event) => {
 
     notificationData.data.messageCount = msgCount;
 
-    return self.registration.showNotification(finalTitle, {
+    const showOptions = {
       body: notificationData.body,
       icon: notificationData.icon,
       badge: notificationData.badge,
@@ -353,11 +374,18 @@ self.addEventListener('push', (event) => {
       silent: finalSilent,
       timestamp: notificationData.timestamp,
       vibrate: finalVibrate,
-      actions: [
+    };
+
+    // Windows環境では actions ボタン付き通知が自動で引っ込みにくくなるため、
+    // 手動操作を求める安否確認通知のみ actions を付与する（通常通知は本体クリックで開く）
+    if (notificationData.requireInteraction) {
+      showOptions.actions = [
         { action: 'open', title: '確認する' },
         { action: 'close', title: '閉じる' }
-      ]
-    });
+      ];
+    }
+
+    return self.registration.showNotification(finalTitle, showOptions);
   });
 
   event.waitUntil(Promise.all([showNotificationPromise, notifyClientsPromise]));
