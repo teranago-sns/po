@@ -16,6 +16,7 @@ import {
   AlertTriangle,
   Loader2,
   Info,
+  Printer,
 } from 'lucide-react';
 import { API_BASE_URL } from '../../config/api';
 import { DivisionMaster, OfficeMaster, User } from '../../types';
@@ -47,6 +48,7 @@ interface QualificationDetailModalProps {
   canManage: boolean;
   onClose: () => void;
   onEdit: (record: UserQualification) => void;
+  onPrintCertificate?: (record: UserQualification) => void;
   onDeleteRecord: (record: UserQualification) => Promise<void>;
   onUploadFiles: (recordId: string, files: File[]) => Promise<void>;
   onReplaceFile: (recordId: string, fileId: string, file: File) => Promise<void>;
@@ -65,6 +67,7 @@ export const QualificationDetailModal: React.FC<QualificationDetailModalProps> =
   canManage,
   onClose,
   onEdit,
+  onPrintCertificate,
   onDeleteRecord,
   onUploadFiles,
   onReplaceFile,
@@ -346,6 +349,16 @@ export const QualificationDetailModal: React.FC<QualificationDetailModalProps> =
           </div>
 
           <div className="flex items-center gap-2 shrink-0">
+            {onPrintCertificate && (
+              <button
+                type="button"
+                onClick={() => onPrintCertificate(record)}
+                className="px-3 py-1.5 text-xs font-bold text-emerald-700 bg-emerald-50 hover:bg-emerald-100 border border-emerald-200 rounded-lg transition-colors flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
+              >
+                <Printer className="w-3.5 h-3.5" />
+                <span>確認書 PDF</span>
+              </button>
+            )}
             {canManage && (
               <button
                 type="button"

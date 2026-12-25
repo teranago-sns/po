@@ -20,6 +20,7 @@ import {
   Lock,
   Info,
   X,
+  Printer,
 } from 'lucide-react';
 import { API_BASE_URL } from '../config/api';
 import { DivisionMaster, OfficeMaster, User } from '../types';
@@ -51,6 +52,7 @@ import {
   QualificationMasterFormValues,
   QualificationMasterModal,
 } from './qualifications/QualificationMasterModal';
+import { QualificationCertificatePrintModal } from './qualifications/QualificationCertificatePrintModal';
 
 interface QualificationsProps {
   currentUser: User;
@@ -105,6 +107,10 @@ export const Qualifications: React.FC<QualificationsProps> = ({
   const [editingMaster, setEditingMaster] = useState<QualificationMaster | null>(null);
   const [isMasterSubmitting, setIsMasterSubmitting] = useState(false);
   const [masterFormError, setMasterFormError] = useState<string | null>(null);
+
+  // Certificate PDF Print (single & batch)
+  const [selectedPrintIds, setSelectedPrintIds] = useState<string[]>([]);
+  const [printTargetRecords, setPrintTargetRecords] = useState<UserQualification[]>([]);
 
   // If user permission changes from manager to non-manager, enforce personal view
   useEffect(() => {
@@ -350,6 +356,41 @@ export const Qualifications: React.FC<QualificationsProps> = ({
     offices,
     divisions,
   ]);
+
+  const selectedPrintIdSet = useMemo(() => new Set(selectedPrintIds), [selectedPrintIds]);
+
+  const selectedLedgerRecords = useMemo(
+    () => filteredLedgerRecords.filter((r) => selectedPrintIdSet.has(r.id)),
+    [filteredLedgerRecords, selectedPrintIdSet]
+  );
+
+  const isAllFilteredSelected =
+    filteredLedgerRecords.length > 0 &&
+    selectedLedgerRecords.length === filteredLedgerRecords.length;
+
+  const toggleSelectPrintId = (id: string) => {
+    setSelectedPrintIds((prev) =>
+      prev.includes(id) ? prev.filter((item) => item !== id) : [...prev, id]
+    );
+  };
+
+  const toggleSelectAllFiltered = () => {
+    if (isAllFilteredSelected) {
+      const visibleIds = new Set(filteredLedgerRecords.map((r) => r.id));
+      setSelectedPrintIds((prev) => prev.filter((id) => !visibleIds.has(id)));
+    } else {
+      const merged = new Set(selectedPrintIds);
+      filteredLedgerRecords.forEach((r) => merged.add(r.id));
+      setSelectedPrintIds(Array.from(merged));
+    }
+  };
+
+  const handleOpenBatchPrint = () => {
+    const targets =
+      selectedLedgerRecords.length > 0 ? selectedLedgerRecords : filteredLedgerRecords;
+    if (targets.length === 0) return;
+    setPrintTargetRecords(targets);
+  };
 
   const filteredMasters = useMemo(() => {
     const q = masterSearch.trim().toLowerCase();
@@ -941,9 +982,34 @@ export const Qualifications: React.FC<QualificationsProps> = ({
                 )}
               </div>
 
-              <span className="text-xs font-bold text-slate-500">
-                表示件数: <span className="text-slate-900">{filteredLedgerRecords.length}</span> / {records.length} 件
-              </span>
+              <div className="flex flex-wrap items-center gap-2">
+                {selectedLedgerRecords.length > 0 && (
+                  <button
+                    type="button"
+                    onClick={() => setSelectedPrintIds([])}
+                    className="px-2.5 py-1.5 text-xs font-bold text-slate-600 hover:text-slate-900 bg-slate-100 hover:bg-slate-200/70 rounded-lg transition-colors cursor-pointer whitespace-nowrap"
+                  >
+                    選択解除 ({selectedLedgerRecords.length})
+                  </button>
+                )}
+                {filteredLedgerRecords.length > 0 && (
+                  <button
+                    type="button"
+                    onClick={handleOpenBatchPrint}
+                    className="px-3 py-1.5 text-xs font-extrabold text-white bg-emerald-600 hover:bg-emerald-700 rounded-lg shadow-xs transition-colors inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
+                  >
+                    <Printer className="w-3.5 h-3.5" />
+                    <span>
+                      {selectedLedgerRecords.length > 0
+                        ? `選択した ${selectedLedgerRecords.length} 件を確認書PDF出力`
+                        : `表示中の ${filteredLedgerRecords.length} 件を一括PDF出力`}
+                    </span>
+                  </button>
+                )}
+                <span className="text-xs font-bold text-slate-500 whitespace-nowrap">
+                  表示件数: <span className="text-slate-900">{filteredLedgerRecords.length}</span> / {records.length} 件
+                </span>
+              </div>
             </div>
           </div>
 
@@ -973,6 +1039,15 @@ export const Qualifications: React.FC<QualificationsProps> = ({
                 <table className="w-full text-left border-collapse">
                   <thead className="bg-slate-50 border-b border-slate-200 text-[11px] font-extrabold text-slate-600">
                     <tr>
+                      <th className="py-3 pl-4 pr-2 w-10 text-center whitespace-nowrap">
+                        <input
+                          type="checkbox"
+                          checked={isAllFilteredSelected}
+                          onChange={toggleSelectAllFiltered}
+                          title="表示中のレコードをすべて選択 / 解除"
+                          className="w-4 h-4 text-emerald-600 rounded border-slate-300 focus:ring-emerald-500 cursor-pointer"
+                        />
+                      </th>
                       <th className="py-3 px-4 whitespace-nowrap">保有者</th>
                       <th className="py-3 px-3 whitespace-nowrap">資格名</th>
                       <th className="py-3 px-3 whitespace-nowrap">資格番号</th>
@@ -995,6 +1070,18 @@ export const Qualifications: React.FC<QualificationsProps> = ({
                           onClick={() => setSelectedRecordId(r.id)}
                           className={`cursor-pointer transition-colors ${getRowHighlightClass(r)}`}
                         >
+                          <td
+                            className="py-3 pl-4 pr-2 text-center whitespace-nowrap"
+                            onClick={(e) => e.stopPropagation()}
+                          >
+                            <input
+                              type="checkbox"
+                              checked={selectedPrintIdSet.has(r.id)}
+                              onChange={() => toggleSelectPrintId(r.id)}
+                              aria-label={`${holder?.name || r.userId} ${r.qualificationName} を一括出力対象に選択`}
+                              className="w-4 h-4 text-emerald-600 rounded border-slate-300 focus:ring-emerald-500 cursor-pointer"
+                            />
+                          </td>
                           <td className="py-3 px-4 whitespace-nowrap">
                             <div className="flex items-center gap-2.5">
                               {holder ? (
@@ -1077,18 +1164,29 @@ export const Qualifications: React.FC<QualificationsProps> = ({
                             className="py-3 px-3 text-right whitespace-nowrap"
                             onClick={(e) => e.stopPropagation()}
                           >
-                            <button
-                              type="button"
-                              onClick={() => {
-                                setEditingRecord(r);
-                                setFormError(null);
-                                setIsFormOpen(true);
-                              }}
-                              className="px-2.5 py-1 text-[11px] font-bold text-slate-700 hover:text-indigo-700 bg-slate-100 hover:bg-indigo-50 border border-slate-200 rounded-lg transition-colors inline-flex items-center gap-1 cursor-pointer"
-                            >
-                              <Edit2 className="w-3 h-3" />
-                              編集
-                            </button>
+                            <div className="inline-flex items-center justify-end gap-1.5">
+                              <button
+                                type="button"
+                                onClick={() => setPrintTargetRecords([r])}
+                                className="px-2.5 py-1 text-[11px] font-bold text-emerald-700 hover:text-emerald-800 bg-emerald-50 hover:bg-emerald-100 border border-emerald-200 rounded-lg transition-colors inline-flex items-center gap-1 cursor-pointer whitespace-nowrap"
+                                title="確認書 PDF を出力"
+                              >
+                                <Printer className="w-3 h-3" />
+                                確認書
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setEditingRecord(r);
+                                  setFormError(null);
+                                  setIsFormOpen(true);
+                                }}
+                                className="px-2.5 py-1 text-[11px] font-bold text-slate-700 hover:text-indigo-700 bg-slate-100 hover:bg-indigo-50 border border-slate-200 rounded-lg transition-colors inline-flex items-center gap-1 cursor-pointer whitespace-nowrap"
+                              >
+                                <Edit2 className="w-3 h-3" />
+                                編集
+                              </button>
+                            </div>
                           </td>
                         </tr>
                       );
@@ -1120,7 +1218,21 @@ export const Qualifications: React.FC<QualificationsProps> = ({
               </p>
             </div>
           ) : (
-            <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+            <div className="space-y-3">
+              <div className="flex flex-wrap items-center justify-between gap-2 bg-white rounded-2xl border border-slate-200 px-4 py-2.5 shadow-xs">
+                <span className="text-xs font-bold text-slate-600">
+                  保有資格: <span className="text-slate-900">{myRecords.length}</span> 件
+                </span>
+                <button
+                  type="button"
+                  onClick={() => setPrintTargetRecords(myRecords)}
+                  className="px-3 py-1.5 text-xs font-extrabold text-white bg-emerald-600 hover:bg-emerald-700 rounded-lg shadow-xs transition-colors inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
+                >
+                  <Printer className="w-3.5 h-3.5" />
+                  <span>自分の資格を一括PDF出力 ({myRecords.length}件)</span>
+                </button>
+              </div>
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
               {myRecords.map((r) => {
                 const fileCount = r.files?.length || 0;
                 const borderAccent =
@@ -1172,18 +1284,32 @@ export const Qualifications: React.FC<QualificationsProps> = ({
                       )}
                     </div>
 
-                    <div className="flex items-center justify-between text-xs pt-1">
+                    <div className="flex items-center justify-between gap-2 text-xs pt-1">
                       <span className="inline-flex items-center gap-1 font-bold text-indigo-700">
                         <Paperclip className="w-3.5 h-3.5" />
                         写し {fileCount}件
                       </span>
-                      <span className="text-[11px] font-bold text-slate-500">
-                        クリックして詳細・写しを確認 →
-                      </span>
+                      <div className="flex items-center gap-2">
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            setPrintTargetRecords([r]);
+                          }}
+                          className="px-2.5 py-1 rounded-lg text-[11px] font-bold text-emerald-700 bg-emerald-50 hover:bg-emerald-100 border border-emerald-200 inline-flex items-center gap-1 cursor-pointer whitespace-nowrap"
+                        >
+                          <Printer className="w-3 h-3" />
+                          確認書 PDF
+                        </button>
+                        <span className="text-[11px] font-bold text-slate-500 whitespace-nowrap">
+                          詳細 →
+                        </span>
+                      </div>
                     </div>
                   </div>
                 );
               })}
+              </div>
             </div>
           )}
         </div>
@@ -1338,6 +1464,7 @@ export const Qualifications: React.FC<QualificationsProps> = ({
           setFormError(null);
           setIsFormOpen(true);
         }}
+        onPrintCertificate={(rec) => setPrintTargetRecords([rec])}
         onDeleteRecord={handleDeleteRecord}
         onUploadFiles={handleUploadFiles}
         onReplaceFile={handleReplaceFile}
@@ -1377,6 +1504,17 @@ export const Qualifications: React.FC<QualificationsProps> = ({
           onSubmit={handleSaveMaster}
         />
       )}
+
+      {/* Certificate PDF / Print Modal (Single & Batch) */}
+      <QualificationCertificatePrintModal
+        isOpen={printTargetRecords.length > 0}
+        records={printTargetRecords}
+        masters={masters}
+        allUsers={allUsers}
+        offices={offices}
+        divisions={divisions}
+        onClose={() => setPrintTargetRecords([])}
+      />
     </motion.div>
   );
 };
